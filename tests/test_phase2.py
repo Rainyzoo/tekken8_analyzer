@@ -333,6 +333,14 @@ def test_generate_static_leo_cheatsheet_content_and_remarks(
     assert "Heat Engager" in sheet
     assert "파워 크러시" in sheet
 
+    # Newly added punishers and b+1+4 CH(+14F) confirms appear; ff+2 is excluded from Section 3
+    for cmd in ("1,4", "2,2", "uf+1,2", "f+2,2", "b+2,1+2"):
+        assert f"`{cmd}`" in sheet
+    section3 = sheet.split("## 3. 주요 딜캐 및 특수 확정타 요약")[1]
+    assert "`ff+2`" not in section3
+    assert "CH 시 다운/추가타(+27a)" in section3
+    assert "히트 시 다운/추가타(+6a)" not in sheet
+
     # Custom notes with BOK / Tornado / Knockdown should also surface in remarks
     custom_move = dict(
         leo_moves[1],

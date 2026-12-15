@@ -31,15 +31,24 @@ DEFAULT_OVERRIDES_PATH = PROJECT_ROOT / "data" / "leo_tactical_overrides.json"
 DEFAULT_OUTPUT_PATH = PROJECT_ROOT / "data" / "leo_moves.json"
 DEFAULT_META_PATH = PROJECT_ROOT / "data" / "leo_moves_meta.json"
 
+WAVU_TRACKING_THRESHOLD = 11
+
 TRACKED_DIFF_FIELDS = (
     "startup",
     "hit_level",
     "on_block",
     "on_hit",
     "on_ch",
+    "on_hit_raw",
+    "on_ch_raw",
+    "stance",
+    "can_punish",
     "is_homing",
     "is_power_crush",
     "is_evasive",
+    "tracks_cw",
+    "tracks_ccw",
+    "tracking_source",
 )
 
 
@@ -83,17 +92,45 @@ def clean_notes(raw_notes: str | None) -> str:
     return "; ".join(lines)
 
 
-def parse_first_int(text: str | None) -> int | None:
-    """Extract the first signed integer from frame notation (stripping wiki links/tags)."""
+def clean_frame_raw(text: str | None) -> str:
+    """Preserve raw frame advantage annotation (e.g. '+6a (-3)') without wiki link markup."""
     cleaned = _non_null(text)
     if not cleaned:
-        return None
+        return ""
     cleaned = html.unescape(cleaned)
     cleaned = re.sub(r"<[^>]+>", " ", cleaned)
     cleaned = re.sub(r"\[\[[^|\]]+\|([^\]]+)\]\]", r"\1", cleaned)
     cleaned = re.sub(r"\[\[([^\]]+)\]\]", r"\1", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def parse_first_int(text: str | None) -> int | None:
+    """Extract the first signed integer from frame notation (stripping wiki links/tags)."""
+    cleaned = clean_frame_raw(text)
+    if not cleaned:
+        return None
     match = re.search(r"[+-]?\d+", cleaned)
     return int(match.group(0)) if match else None
+
+
+def parse_wavu_tracking(
+    tracks_left: str | None, tracks_right: str | None
+) -> tuple[bool | None, bool | None]:
+    """Parse Wavu Wiki tracksLeft (CCW) / tracksRight (CW) into (tracks_cw, tracks_ccw)."""
+    def _eval_side(raw: str | None) -> bool | None:
+        cleaned = clean_frame_raw(raw)
+        if not cleaned:
+            return None
+        if "hom" in cleaned.lower():
+            return True
+        val = parse_first_int(cleaned)
+        if val is None:
+            return None
+        return val >= WAVU_TRACKING_THRESHOLD
+
+    tracks_ccw = _eval_side(tracks_left)
+    tracks_cw = _eval_side(tracks_right)
+    return tracks_cw, tracks_ccw
 
 
 def parse_hit_level(raw_target: str | None, fallback: str = "high") -> str:
@@ -187,10 +224,16 @@ def parse_wavu_cargo_json(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
         full_target = ",".join(target_parts)
         hit_level = parse_hit_level(full_target, fallback="")
         on_block = parse_first_int(row.get("block"))
-        on_hit = parse_first_int(row.get("hit"))
-        on_ch = parse_first_int(row.get("ch"))
+        on_hit_raw = clean_frame_raw(row.get("hit"))
+        on_ch_raw = clean_frame_raw(row.get("ch"))
+        on_hit = parse_first_int(on_hit_raw)
+        on_ch = parse_first_int(on_ch_raw)
         if on_ch is None:
             on_ch = on_hit
+
+        tracks_cw_wavu, tracks_ccw_wavu = parse_wavu_tracking(
+            row.get("tracksLeft"), row.get("tracksRight")
+        )
 
         notes = clean_notes(row.get("notes"))
         is_homing, is_power_crush, is_evasive = detect_flags(notes, crush=crush_raw)
@@ -202,6 +245,10 @@ def parse_wavu_cargo_json(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "on_block": on_block,
             "on_hit": on_hit,
             "on_ch": on_ch,
+            "on_hit_raw": on_hit_raw,
+            "on_ch_raw": on_ch_raw,
+            "tracks_cw_wavu": tracks_cw_wavu,
+            "tracks_ccw_wavu": tracks_ccw_wavu,
             "is_homing": is_homing,
             "is_power_crush": is_power_crush,
             "is_evasive": is_evasive,
@@ -249,6 +296,8 @@ class _WavuMoveHTMLParser(HTMLParser):
             self._move_start_depth = 1
             self._current_id = attr_map.get("id") or ""
             self._current = {field: [] for field in self.FIELD_CLASSES.values()}
+            self._current["tracks_left"] = []
+            self._current["tracks_right"] = []
             self._capture_stack = []
             return
 
@@ -256,10 +305,15 @@ class _WavuMoveHTMLParser(HTMLParser):
             return
 
         self._tag_depth += 1
-        for cls in classes:
-            if cls in self.FIELD_CLASSES:
-                self._capture_stack.append((self.FIELD_CLASSES[cls], self._tag_depth))
-                break
+        if "movedata-tracks" in classes and "left" in classes:
+            self._capture_stack.append(("tracks_left", self._tag_depth))
+        elif "movedata-tracks" in classes and "right" in classes:
+            self._capture_stack.append(("tracks_right", self._tag_depth))
+        else:
+            for cls in classes:
+                if cls in self.FIELD_CLASSES:
+                    self._capture_stack.append((self.FIELD_CLASSES[cls], self._tag_depth))
+                    break
 
         if self._capture_stack and self._capture_stack[-1][0] == "notes":
             if tag in ("li", "br", "p"):
@@ -317,10 +371,16 @@ def parse_wavu_html(html_text: str) -> dict[str, dict[str, Any]]:
         full_target = f"{raw.get('target_lead', '')},{raw.get('target', '')}"
         hit_level = parse_hit_level(full_target, fallback="")
         on_block = parse_first_int(raw.get("block"))
-        on_hit = parse_first_int(raw.get("hit"))
-        on_ch = parse_first_int(raw.get("ch"))
+        on_hit_raw = clean_frame_raw(raw.get("hit"))
+        on_ch_raw = clean_frame_raw(raw.get("ch"))
+        on_hit = parse_first_int(on_hit_raw)
+        on_ch = parse_first_int(on_ch_raw)
         if on_ch is None:
             on_ch = on_hit
+
+        tracks_cw_wavu, tracks_ccw_wavu = parse_wavu_tracking(
+            raw.get("tracks_left"), raw.get("tracks_right")
+        )
 
         notes = clean_notes(raw.get("notes"))
         is_homing, is_power_crush, is_evasive = detect_flags(notes, crush=crush_raw)
@@ -332,6 +392,10 @@ def parse_wavu_html(html_text: str) -> dict[str, dict[str, Any]]:
             "on_block": on_block,
             "on_hit": on_hit,
             "on_ch": on_ch,
+            "on_hit_raw": on_hit_raw,
+            "on_ch_raw": on_ch_raw,
+            "tracks_cw_wavu": tracks_cw_wavu,
+            "tracks_ccw_wavu": tracks_ccw_wavu,
             "is_homing": is_homing,
             "is_power_crush": is_power_crush,
             "is_evasive": is_evasive,
@@ -359,8 +423,10 @@ def parse_tekkendocs_json(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
         hit_level = parse_hit_level(move.get("hitLevel"), fallback="")
         on_block = parse_first_int(move.get("block"))
-        on_hit = parse_first_int(move.get("hit"))
-        on_ch = parse_first_int(move.get("counterHit"))
+        on_hit_raw = clean_frame_raw(move.get("hit"))
+        on_ch_raw = clean_frame_raw(move.get("counterHit"))
+        on_hit = parse_first_int(on_hit_raw)
+        on_ch = parse_first_int(on_ch_raw)
         if on_ch is None:
             on_ch = on_hit
 
@@ -371,6 +437,10 @@ def parse_tekkendocs_json(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "on_block": on_block,
             "on_hit": on_hit,
             "on_ch": on_ch,
+            "on_hit_raw": on_hit_raw,
+            "on_ch_raw": on_ch_raw,
+            "tracks_cw_wavu": None,
+            "tracks_ccw_wavu": None,
             "is_homing": is_homing,
             "is_power_crush": is_power_crush,
             "is_evasive": is_evasive,
@@ -536,25 +606,63 @@ def merge_moves(
         on_block = 0 if src.get("on_block") is None else int(src["on_block"])
         hit_level = src.get("hit_level") or override.get("default_hit_level", "high")
 
+        is_homing = bool(src.get("is_homing", False))
+        cw_wavu = src.get("tracks_cw_wavu")
+        ccw_wavu = src.get("tracks_ccw_wavu")
+
+        if is_homing:
+            tracks_cw = True
+            tracks_ccw = True
+            weak_to_cw = False
+            weak_to_ccw = False
+            tracking_source = "wavu_wiki"
+        elif cw_wavu is not None or ccw_wavu is not None:
+            tracks_cw = cw_wavu if cw_wavu is not None else bool(override["tracks_cw"])
+            tracks_ccw = ccw_wavu if ccw_wavu is not None else bool(override["tracks_ccw"])
+            weak_to_cw = (
+                (not tracks_cw) if cw_wavu is not None else bool(override["weak_to_cw"])
+            )
+            weak_to_ccw = (
+                (not tracks_ccw)
+                if ccw_wavu is not None
+                else bool(override["weak_to_ccw"])
+            )
+            tracking_source = "wavu_wiki"
+        else:
+            tracks_cw = bool(override["tracks_cw"])
+            tracks_ccw = bool(override["tracks_ccw"])
+            weak_to_cw = bool(override["weak_to_cw"])
+            weak_to_ccw = bool(override["weak_to_ccw"])
+            tracking_source = "manual_override"
+
+        norm_cmd = normalize_command(override["command"])
+        default_stance = "ws" if norm_cmd.startswith(("ws", "iws")) else "standing"
+        stance = str(override.get("stance") or default_stance)
+
         merged.append(
             {
                 "move_id": int(override["move_id"]),
                 "name": str(override["name"]),
                 "command": str(override["command"]),
+                "stance": stance,
+                "can_punish": bool(override.get("can_punish", False)),
                 "startup": int(src["startup"]),
                 "hit_level": str(hit_level),
                 "on_block": on_block,
                 "on_hit": on_hit,
                 "on_ch": on_ch,
-                "is_homing": bool(src.get("is_homing", False)),
+                "on_hit_raw": str(src.get("on_hit_raw", "")),
+                "on_ch_raw": str(src.get("on_ch_raw", "")),
+                "is_homing": is_homing,
                 "is_power_crush": bool(src.get("is_power_crush", False)),
                 "is_evasive": bool(
                     src.get("is_evasive", False) or override.get("is_evasive", False)
                 ),
-                "tracks_cw": bool(override["tracks_cw"]),
-                "tracks_ccw": bool(override["tracks_ccw"]),
-                "weak_to_cw": bool(override["weak_to_cw"]),
-                "weak_to_ccw": bool(override["weak_to_ccw"]),
+                "tracks_cw": tracks_cw,
+                "tracks_ccw": tracks_ccw,
+                "weak_to_cw": weak_to_cw,
+                "weak_to_ccw": weak_to_ccw,
+                "tracking_source": tracking_source,
                 "execution_difficulty": int(override["execution_difficulty"]),
                 "notes": str(src.get("notes", "")),
             }

@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS turn_events (
     distance REAL,
     p1_move_id INTEGER,
     p1_action_type TEXT CHECK (p1_action_type IN ('attack', 'sidestep', 'guard')),
+    guard_stance TEXT DEFAULT 'standing' CHECK (guard_stance IN ('standing', 'crouching')),
     p1_step_dir TEXT CHECK (p1_step_dir IN ('cw', 'ccw', 'none')),
     opp_step_dir TEXT CHECK (opp_step_dir IN ('cw', 'ccw', 'none')),
     outcome TEXT CHECK (outcome IN ('hit', 'counter', 'blocked_plus', 'blocked_safe', 'punished', 'whiffed', 'none')),
@@ -42,5 +43,23 @@ CREATE TABLE IF NOT EXISTS turn_events (
     reasoning_verdict TEXT
 );
 
+CREATE TABLE IF NOT EXISTS online_matches (
+    battle_id TEXT PRIMARY KEY,
+    fight_id TEXT NOT NULL,
+    played_at TEXT NOT NULL,
+    p1_char TEXT NOT NULL,
+    p2_char TEXT NOT NULL,
+    p2_fight_id TEXT,
+    p2_name TEXT,
+    p1_rounds INTEGER NOT NULL,
+    p2_rounds INTEGER NOT NULL,
+    result TEXT NOT NULL CHECK (result IN ('win', 'loss', 'draw')),
+    p1_rating_before REAL,
+    p1_rating_delta REAL,
+    p2_rating_before REAL,
+    source TEXT DEFAULT 'wavu_wank'
+);
+
 CREATE INDEX IF NOT EXISTS idx_raw_frames_match ON raw_frames(match_id);
 CREATE INDEX IF NOT EXISTS idx_turn_events_match ON turn_events(match_id);
+CREATE INDEX IF NOT EXISTS idx_online_matches_fight_played ON online_matches(fight_id, played_at);

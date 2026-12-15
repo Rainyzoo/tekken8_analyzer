@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+import re
 from typing import Any
 
 from analyzer.core_engine import (
@@ -43,13 +44,40 @@ def _format_frame(value: int) -> str:
     return f"+{value}" if value > 0 else str(value)
 
 
+def _base_frame_token(raw: str) -> str:
+    match = re.search(r"[+-]?\d+[a-z]*", raw.strip(), flags=re.IGNORECASE)
+    return match.group(0) if match else ""
+
+
+def _is_followup_kd_or_launch(raw: str) -> bool:
+    """Return True if raw frame string denotes true knockdown/air-launch (not quick-riseable +6a (-3))."""
+    cleaned = raw.strip()
+    if not cleaned:
+        return False
+    token = _base_frame_token(cleaned)
+    if not token:
+        return False
+    val_match = re.search(r"[+-]?\d+", token)
+    val = int(val_match.group(0)) if val_match else 0
+    suffix = token[val_match.end():].lower() if val_match else ""
+    if "d" in suffix:
+        return True
+    if "a" in suffix:
+        if val < 10 and re.search(r"\(-\d+\)", cleaned):
+            return False
+        return True
+    return False
+
+
 def _extract_special_remarks(move: dict[str, Any]) -> str:
-    """Summarize stance transitions, knockdown, Heat Engager, and tracking notes."""
+    """Summarize stance transitions, separate hit vs CH knockdown/launch, and special properties."""
     notes = str(move.get("notes") or "")
     notes_lower = notes.lower()
     command = str(move.get("command") or "")
     on_hit = int(move.get("on_hit") or 0)
     on_ch = int(move.get("on_ch") or 0)
+    on_hit_raw = str(move.get("on_hit_raw") or "").strip()
+    on_ch_raw = str(move.get("on_ch_raw") or "").strip()
 
     tags: list[str] = []
 
@@ -78,10 +106,17 @@ def _extract_special_remarks(move: dict[str, Any]) -> str:
     if move.get("is_evasive") or "parr" in notes_lower:
         tags.append("반격/회피")
 
-    if "knockdown" in notes_lower or on_hit >= 25:
+    # Normal hit knockdown / launch detection using on_hit_raw (separated from CH!)
+    hit_token = _base_frame_token(on_hit_raw)
+    if _is_followup_kd_or_launch(on_hit_raw):
+        if on_hit >= 25 and "a" in hit_token.lower():
+            tags.append(f"히트 시 띄우기/다운({hit_token})")
+        elif "d" in hit_token.lower() and on_hit >= 20:
+            tags.append(f"히트 시 다운/추가타({hit_token})")
+        else:
+            tags.append(f"히트 시 다운({hit_token})")
+    elif "knockdown" in notes_lower or (not on_hit_raw and on_hit >= 25):
         tags.append("다운/띄우기 시동")
-    elif command in ("df+3", "ff+2", "ws+4,1+2", "1+2"):
-        tags.append("히트 시 다운/추가타 상태")
 
     if "staggers on block" in notes_lower:
         tags.append("가드 시 비틀거림")
@@ -95,8 +130,22 @@ def _extract_special_remarks(move: dict[str, Any]) -> str:
         tags.append("반시계 횡신 약점")
     if "jail from 1st block" in notes_lower:
         tags.append("1타 가드 시 2타 연속 가드")
-    if on_ch >= 14 and on_ch > on_hit:
-        tags.append(f"CH 시 {_format_frame(on_ch)} 강화")
+
+    # Counter hit knockdown / confirm detection using on_ch_raw
+    ch_token = _base_frame_token(on_ch_raw)
+    if on_ch_raw:
+        if _is_followup_kd_or_launch(on_ch_raw):
+            tags.append(f"CH 시 다운/추가타({ch_token})")
+        elif on_ch >= 14 and on_ch > on_hit:
+            if command == "b+1+4":
+                tags.append("CH 시 +14 확정타(f+2,2 / b+2,1+2)")
+            else:
+                tags.append(f"CH 시 {_format_frame(on_ch)} 강화")
+    elif on_ch >= 14 and on_ch > on_hit:
+        if command == "b+1+4":
+            tags.append("CH 시 +14 확정타(f+2,2 / b+2,1+2)")
+        else:
+            tags.append(f"CH 시 {_format_frame(on_ch)} 강화")
 
     return " / ".join(tags) if tags else "-"
 
@@ -112,7 +161,7 @@ def generate_static_leo_cheatsheet(
         "# 철권 8 레오(Leo) 실전 전술 치트시트",
         "",
         f"- **실전 난이도 필터:** `execution_difficulty <= {max_difficulty}` (총 {len(practical)}/{len(moves)}개 기술)",
-        "- **참고:** 표의 비고란에는 자세 이행(`KNK`/`BOK`/`CD`), `Heat Engager`, `Tornado`, 다운/띄우기 여부를 명시해 일반 서서 이득 프레임과 구분했습니다.",
+        "- **참고:** 표의 비고란에는 자세 이행(`KNK`/`BOK`/`CD`), `Heat Engager`, `Tornado`, 일반 히트/카운터 다운 여부를 분리해 표시했습니다.",
         "",
         "## 1. 유리 프레임 구간별 추천 기능군 및 대표 기술",
         "",
@@ -206,14 +255,19 @@ def generate_static_leo_cheatsheet(
     )
 
     punish_specs = [
-        ("선자세 10F 딜캐", "1,2"),
-        ("선자세 13F 딜캐", "df+1"),
-        ("선자세 14F 딜캐", "ff+2"),
+        ("선자세 10F 딜캐 (정석)", "1,2"),
+        ("선자세 10F 딜캐 (이득 +11)", "1,4"),
+        ("선자세 11F 딜캐", "2,2"),
+        ("선자세 13F 딜캐 (견제)", "df+1"),
+        ("선자세 13F 딜캐 (다운/벽꽝)", "uf+1,2"),
+        ("선자세 14F 딜캐 / 좌장 CH", "f+2,2"),
+        ("선자세 14F 히트 인게이저 / 좌장 CH", "b+2,1+2"),
         ("선자세 15F 띄우기", "df+2"),
         ("선자세 15F 컷킥", "uf+4"),
         ("기상 11F 히트 인게이저", "ws+4,1+2"),
         ("기상 15F 띄우기", "ws+2"),
-        ("하단 CH +14 확정타", "b+1+4"),
+        ("하단 CH +14 시동", "b+1+4"),
+        ("중단 호밍기 CH 추가타", "df+3"),
         ("중단 숄더 CH 콤보", "f+1+2"),
         ("파워 크러시 역전", "1+2"),
     ]
@@ -293,8 +347,8 @@ def generate_match_report(
     if missed_punishes:
         lines.extend(
             [
-                "| 매치 ID | 프레임 | 상대 불리 | 입력 기술 | 사유 | 추천 딜캐 |",
-                "|---|---:|---:|---|---|---|",
+                "| 매치 ID | 프레임 | 가드 자세 | 상대 불리 | 입력 기술 | 사유 | 추천 딜캐 |",
+                "|---|---:|---|---:|---|---|---|",
             ]
         )
         for miss in missed_punishes:
@@ -304,21 +358,16 @@ def generate_match_report(
                 if used_id is not None and used_id in moves_map
                 else "미입력 (가드/대기)"
             )
+            stance_ko = "앉아(WS)" if miss.get("guard_stance") == "crouching" else "선자세"
             reason_ko = (
                 "반격 미입력"
                 if miss["reason"] == "no_punish_attempted"
                 else f"발동 느림 ({miss['used_startup']}F > {miss['punish_window']}F)"
             )
-            cmd_to_move = {m["command"]: m for m in moves_map.values()}
-            punish_cmds = [
-                c
-                for c in miss["recommended_moves"]
-                if not cmd_to_move.get(c, {}).get("is_evasive", False)
-            ]
-            rec_cmds = ", ".join(f"`{c}`" for c in punish_cmds[:4]) or "-"
+            rec_cmds = ", ".join(f"`{c}`" for c in miss["recommended_moves"][:4]) or "-"
             lines.append(
                 f"| {miss.get('match_id') or '-'} | {miss.get('start_frame') or '-'} | "
-                f"{miss['opp_last_block_adv']}F | {used_label} | {reason_ko} | {rec_cmds} |"
+                f"{stance_ko} | {miss['opp_last_block_adv']}F | {used_label} | {reason_ko} | {rec_cmds} |"
             )
     else:
         lines.append("- `-10F` 이하 가드 후 딜레이 캐치 누락이 발견되지 않았습니다.")

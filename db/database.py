@@ -110,6 +110,7 @@ def insert_turn_event(conn: sqlite3.Connection, event: dict[str, Any]) -> int:
             distance,
             p1_move_id,
             p1_action_type,
+            guard_stance,
             p1_step_dir,
             opp_step_dir,
             outcome,
@@ -125,6 +126,7 @@ def insert_turn_event(conn: sqlite3.Connection, event: dict[str, Any]) -> int:
             :distance,
             :p1_move_id,
             :p1_action_type,
+            :guard_stance,
             :p1_step_dir,
             :opp_step_dir,
             :outcome,
@@ -141,6 +143,7 @@ def insert_turn_event(conn: sqlite3.Connection, event: dict[str, Any]) -> int:
             "distance": event.get("distance"),
             "p1_move_id": event.get("p1_move_id"),
             "p1_action_type": event.get("p1_action_type"),
+            "guard_stance": event.get("guard_stance", "standing"),
             "p1_step_dir": event.get("p1_step_dir", "none"),
             "opp_step_dir": event.get("opp_step_dir", "none"),
             "outcome": event.get("outcome", "none"),
@@ -152,3 +155,98 @@ def insert_turn_event(conn: sqlite3.Connection, event: dict[str, Any]) -> int:
     )
     conn.commit()
     return int(cursor.lastrowid)
+
+
+def upsert_online_match(conn: sqlite3.Connection, match: dict[str, Any]) -> None:
+    """Insert or update an online match record keyed by battle_id."""
+    conn.execute(
+        """
+        INSERT INTO online_matches (
+            battle_id,
+            fight_id,
+            played_at,
+            p1_char,
+            p2_char,
+            p2_fight_id,
+            p2_name,
+            p1_rounds,
+            p2_rounds,
+            result,
+            p1_rating_before,
+            p1_rating_delta,
+            p2_rating_before,
+            source
+        )
+        VALUES (
+            :battle_id,
+            :fight_id,
+            :played_at,
+            :p1_char,
+            :p2_char,
+            :p2_fight_id,
+            :p2_name,
+            :p1_rounds,
+            :p2_rounds,
+            :result,
+            :p1_rating_before,
+            :p1_rating_delta,
+            :p2_rating_before,
+            :source
+        )
+        ON CONFLICT(battle_id) DO UPDATE SET
+            fight_id = excluded.fight_id,
+            played_at = excluded.played_at,
+            p1_char = excluded.p1_char,
+            p2_char = excluded.p2_char,
+            p2_fight_id = excluded.p2_fight_id,
+            p2_name = excluded.p2_name,
+            p1_rounds = excluded.p1_rounds,
+            p2_rounds = excluded.p2_rounds,
+            result = excluded.result,
+            p1_rating_before = excluded.p1_rating_before,
+            p1_rating_delta = excluded.p1_rating_delta,
+            p2_rating_before = excluded.p2_rating_before,
+            source = excluded.source
+        """,
+        {
+            "battle_id": match["battle_id"],
+            "fight_id": match["fight_id"],
+            "played_at": match["played_at"],
+            "p1_char": match["p1_char"],
+            "p2_char": match["p2_char"],
+            "p2_fight_id": match.get("p2_fight_id"),
+            "p2_name": match.get("p2_name"),
+            "p1_rounds": int(match["p1_rounds"]),
+            "p2_rounds": int(match["p2_rounds"]),
+            "result": match["result"],
+            "p1_rating_before": match.get("p1_rating_before"),
+            "p1_rating_delta": match.get("p1_rating_delta"),
+            "p2_rating_before": match.get("p2_rating_before"),
+            "source": match.get("source", "wavu_wank"),
+        },
+    )
+    conn.commit()
+
+
+def get_online_matches(
+    conn: sqlite3.Connection,
+    fight_id: str | None = None,
+    p1_char: str | None = None,
+) -> list[dict[str, Any]]:
+    """Query stored online matches ordered chronologically."""
+    clauses: list[str] = []
+    params: list[Any] = []
+
+    if fight_id is not None:
+        clauses.append("fight_id = ?")
+        params.append(fight_id)
+    if p1_char is not None:
+        clauses.append("LOWER(p1_char) = LOWER(?)")
+        params.append(p1_char)
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    rows = conn.execute(
+        f"SELECT * FROM online_matches {where_sql} ORDER BY played_at ASC, battle_id ASC",
+        params,
+    ).fetchall()
+    return [dict(row) for row in rows]

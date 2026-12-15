@@ -59,7 +59,7 @@ def test_init_db_creates_tables_and_columns(tmp_path: Path) -> None:
                 "SELECT name FROM sqlite_master WHERE type='table'"
             ).fetchall()
         }
-        assert {"matches", "raw_frames", "turn_events"}.issubset(tables)
+        assert {"matches", "raw_frames", "turn_events", "online_matches"}.issubset(tables)
 
         match_cols = {
             row["name"]
@@ -105,6 +105,7 @@ def test_init_db_creates_tables_and_columns(tmp_path: Path) -> None:
             "distance",
             "p1_move_id",
             "p1_action_type",
+            "guard_stance",
             "p1_step_dir",
             "opp_step_dir",
             "outcome",
@@ -248,21 +249,26 @@ def test_leo_moves_json_completeness_and_schema() -> None:
     moves = json.loads(raw_text)
 
     assert isinstance(moves, list)
-    assert len(moves) >= 15
+    assert len(moves) >= 23
 
     required_fields = {
         "move_id": int,
         "name": str,
         "command": str,
+        "stance": str,
+        "can_punish": bool,
         "startup": int,
         "hit_level": str,
         "on_block": int,
         "on_hit": int,
+        "on_hit_raw": str,
         "on_ch": int,
+        "on_ch_raw": str,
         "is_homing": bool,
         "is_power_crush": bool,
         "tracks_cw": bool,
         "tracks_ccw": bool,
+        "tracking_source": str,
         "weak_to_cw": bool,
         "weak_to_ccw": bool,
         "execution_difficulty": int,
@@ -300,6 +306,11 @@ def test_leo_moves_json_completeness_and_schema() -> None:
         "ws+4,1+2",
         "ws+2",
         "1+2",
+        "1,4",
+        "2,2",
+        "uf+1,2",
+        "f+2,2",
+        "b+2,1+2",
     }
     assert expected_commands.issubset(commands)
 
@@ -350,7 +361,7 @@ def test_classify_move_all_seven_buckets(leo_moves: list[dict]) -> None:
 
 def test_filter_practical_moves(leo_moves: list[dict]) -> None:
     practical_default = filter_practical_moves(leo_moves)
-    assert len(practical_default) == 15
+    assert len(practical_default) == 20
     assert all(m["execution_difficulty"] <= 3 for m in practical_default)
     assert all(m["command"] not in {"b+1+3", "db+3", "iws+2"} for m in practical_default)
 
@@ -507,6 +518,12 @@ def test_detect_missed_punishes(leo_moves_map: dict[int, dict]) -> None:
     assert missed[0]["punish_window"] == 13
     assert "1,2" in missed[0]["recommended_moves"]
     assert "df+1" in missed[0]["recommended_moves"]
+    assert "1,4" in missed[0]["recommended_moves"]
+    assert "2,2" in missed[0]["recommended_moves"]
+    assert "uf+1,2" in missed[0]["recommended_moves"]
+    assert "ws+4,1+2" not in missed[0]["recommended_moves"]
+    assert "ff+2" not in missed[0]["recommended_moves"]
+    assert "b+1+3" not in missed[0]["recommended_moves"]
 
     assert missed[1]["turn_id"] == 2
     assert missed[1]["reason"] == "startup_too_slow"

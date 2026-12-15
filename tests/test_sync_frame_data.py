@@ -309,6 +309,8 @@ def test_parse_wavu_cargo_json_parent_chain_and_flags() -> None:
     # Homing and Power Crush detection
     assert parsed["df+3"]["is_homing"] is True
     assert parsed["df+3"]["is_power_crush"] is False
+    assert parsed["df+3"]["on_hit_raw"] == "+6a (-3)"
+    assert parsed["df+3"]["on_ch_raw"] == "+27a (-9)"
     assert parsed["1+2"]["is_power_crush"] is True
     assert parsed["1+2"]["startup"] == 22
 
@@ -333,6 +335,8 @@ def test_parse_wavu_html_fixture() -> None:
     assert parsed["df+3"]["is_homing"] is True
     assert parsed["df+3"]["on_hit"] == 6
     assert parsed["df+3"]["on_ch"] == 27
+    assert parsed["df+3"]["on_hit_raw"] == "+6a (-3)"
+    assert parsed["df+3"]["on_ch_raw"] == "+27a (-9)"
 
 
 def test_parse_tekkendocs_json_fixture() -> None:
@@ -349,14 +353,18 @@ def test_parse_tekkendocs_json_fixture() -> None:
 
 def test_merge_moves_and_missing_command_error() -> None:
     source_moves = sync.parse_wavu_cargo_json(WAVU_CARGO_FIXTURE)
+    source_moves["1,2"]["tracks_cw_wavu"] = True
+    source_moves["1,2"]["tracks_ccw_wavu"] = False
     overrides = [
         {
             "move_id": 101,
             "command": "1,2",
             "name": "원투",
-            "tracks_cw": True,
+            "stance": "standing",
+            "can_punish": True,
+            "tracks_cw": False,
             "tracks_ccw": False,
-            "weak_to_cw": False,
+            "weak_to_cw": True,
             "weak_to_ccw": True,
             "execution_difficulty": 1,
         },
@@ -364,6 +372,8 @@ def test_merge_moves_and_missing_command_error() -> None:
             "move_id": 116,
             "command": "b+1+3",
             "name": "반격기",
+            "stance": "standing",
+            "can_punish": False,
             "default_hit_level": "high",
             "tracks_cw": False,
             "tracks_ccw": False,
@@ -376,6 +386,8 @@ def test_merge_moves_and_missing_command_error() -> None:
             "command": "iws+2",
             "source_command": "ws+2",
             "name": "즉발 기상어퍼",
+            "stance": "ws",
+            "can_punish": False,
             "tracks_cw": False,
             "tracks_ccw": True,
             "weak_to_cw": True,
@@ -386,11 +398,17 @@ def test_merge_moves_and_missing_command_error() -> None:
 
     merged = sync.merge_moves(source_moves, overrides)
     assert len(merged) == 3
+    assert merged[0]["tracking_source"] == "wavu_wiki"
+    assert merged[0]["tracks_cw"] is True
+    assert merged[0]["can_punish"] is True
     assert merged[1]["hit_level"] == "high"
     assert merged[1]["is_evasive"] is True
+    assert merged[1]["tracking_source"] == "manual_override"
     assert merged[2]["command"] == "iws+2"
+    assert merged[2]["stance"] == "ws"
     assert merged[2]["startup"] == 15
     assert merged[2]["on_hit"] == 28
+    assert merged[2]["on_hit_raw"] == "+28a (+18)"
 
     with pytest.raises(KeyError):
         sync.merge_moves(

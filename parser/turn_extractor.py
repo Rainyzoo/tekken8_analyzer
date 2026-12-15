@@ -12,6 +12,7 @@ FLAG_STEP_CCW = 1 << 3     # 8
 FLAG_HITSTUN = 1 << 4      # 16
 FLAG_COUNTER = 1 << 5      # 32
 FLAG_BLOCKSTUN = 1 << 6    # 64
+FLAG_CROUCH = 1 << 7       # 128
 
 IDLE_RESET_FRAMES = 15
 
@@ -88,10 +89,11 @@ def _normalize_move_id(value: Any) -> int | None:
 
 def _extract_exchange_advantage(
     seg: list[dict[str, Any]],
-) -> tuple[int | None, int | None]:
-    """Extract (frame_adv, opp_last_block_adv) from contact/recovery frames in a turn."""
+) -> tuple[int | None, int | None, str]:
+    """Extract (frame_adv, opp_last_block_adv, guard_stance) from contact/recovery frames."""
     contact_adv: int | None = None
     opp_block_adv: int | None = None
+    guard_stance = "standing"
 
     for frame in seg:
         p1_rem = int(frame.get("p1_rem_recovery") or 0)
@@ -103,8 +105,11 @@ def _extract_exchange_advantage(
             contact_adv = p2_rem - p1_rem
             if p1_flags & FLAG_BLOCKSTUN:
                 opp_block_adv = -(p2_rem - p1_rem)
+                if p1_flags & FLAG_CROUCH:
+                    guard_stance = "crouching"
             elif p2_flags & (FLAG_BLOCKSTUN | FLAG_HITSTUN | FLAG_COUNTER):
                 opp_block_adv = None
+                guard_stance = "standing"
         elif contact_adv is None and ((p1_rem > 0) != (p2_rem > 0)):
             if (p1_flags & FLAG_BLOCKSTUN) or (
                 p2_flags & (FLAG_BLOCKSTUN | FLAG_HITSTUN | FLAG_COUNTER)
@@ -112,8 +117,10 @@ def _extract_exchange_advantage(
                 contact_adv = p2_rem - p1_rem
                 if p1_flags & FLAG_BLOCKSTUN:
                     opp_block_adv = -(p2_rem - p1_rem)
+                    if p1_flags & FLAG_CROUCH:
+                        guard_stance = "crouching"
 
-    return contact_adv, opp_block_adv
+    return contact_adv, opp_block_adv, guard_stance
 
 
 def _finalize_turn(
@@ -166,12 +173,19 @@ def _finalize_turn(
         else:
             outcome = "whiffed"
 
+    guard_stance = str(turn.get("guard_stance") or "standing")
+    if action_type == "guard" and any(
+        (f & FLAG_CROUCH) and (f & FLAG_BLOCKSTUN) for f in p1_flags_list
+    ):
+        guard_stance = "crouching"
+
     event: dict[str, Any] = {
         "start_frame": int(first["game_frame_count"]),
         "frame_adv": int(turn["frame_adv"]),
         "distance": float(first.get("distance") if first.get("distance") is not None else 0.0),
         "p1_move_id": move_id,
         "p1_action_type": action_type,
+        "guard_stance": guard_stance,
         "p1_step_dir": p1_step_dir,
         "opp_step_dir": opp_step_dir,
         "outcome": outcome,
@@ -199,6 +213,7 @@ def extract_turns(
 
     pending_frame_adv: int = 0
     pending_opp_last_block_adv: int | None = None
+    pending_guard_stance: str = "standing"
     exchange_adv_locked: bool = False
     pending_guard_turn_idx: int | None = None
     idle_ticks: int = 0
@@ -207,6 +222,7 @@ def extract_turns(
         nonlocal current_turn
         nonlocal pending_frame_adv
         nonlocal pending_opp_last_block_adv
+        nonlocal pending_guard_stance
         nonlocal exchange_adv_locked
         nonlocal pending_guard_turn_idx
 
@@ -218,30 +234,35 @@ def extract_turns(
         turns.append(event)
         turn_idx = len(turns) - 1
 
-        contact_adv, opp_blk_adv = _extract_exchange_advantage(seg)
+        contact_adv, opp_blk_adv, g_stance = _extract_exchange_advantage(seg)
         if contact_adv is not None:
             pending_frame_adv = contact_adv
             exchange_adv_locked = True
             if opp_blk_adv is not None:
                 pending_opp_last_block_adv = opp_blk_adv
+                pending_guard_stance = g_stance
                 pending_guard_turn_idx = (
                     turn_idx if current_turn["action_type"] == "guard" else None
                 )
             else:
                 pending_opp_last_block_adv = None
+                pending_guard_stance = "standing"
                 pending_guard_turn_idx = None
 
         current_turn = None
 
     def _flush_unpunished_guard() -> None:
         nonlocal pending_opp_last_block_adv
+        nonlocal pending_guard_stance
         nonlocal pending_guard_turn_idx
         if (
             pending_opp_last_block_adv is not None
             and pending_guard_turn_idx is not None
         ):
             turns[pending_guard_turn_idx]["opp_last_block_adv"] = pending_opp_last_block_adv
+            turns[pending_guard_turn_idx]["guard_stance"] = pending_guard_stance
         pending_opp_last_block_adv = None
+        pending_guard_stance = "standing"
         pending_guard_turn_idx = None
 
     for frame in active_frames:
@@ -305,8 +326,12 @@ def extract_turns(
                 exchange_adv_locked = True
                 if is_p1_blockstun:
                     pending_opp_last_block_adv = -(p2_rem - p1_rem)
+                    pending_guard_stance = (
+                        "crouching" if (p1_flags & FLAG_CROUCH) else "standing"
+                    )
                 elif p2_flags & (FLAG_BLOCKSTUN | FLAG_HITSTUN | FLAG_COUNTER):
                     pending_opp_last_block_adv = None
+                    pending_guard_stance = "standing"
                     pending_guard_turn_idx = None
                 idle_ticks = 0
             elif ((p1_rem > 0) != (p2_rem > 0)) and in_stun:
@@ -314,6 +339,9 @@ def extract_turns(
                 exchange_adv_locked = True
                 if is_p1_blockstun:
                     pending_opp_last_block_adv = -(p2_rem - p1_rem)
+                    pending_guard_stance = (
+                        "crouching" if (p1_flags & FLAG_CROUCH) else "standing"
+                    )
                 idle_ticks = 0
 
         # If opponent finished recovery after blockstun without P1 attacking, flush missed punish onto guard turn
@@ -350,11 +378,18 @@ def extract_turns(
 
             if new_action_type == "attack":
                 turn_opp_block_adv = pending_opp_last_block_adv
+                turn_guard_stance = pending_guard_stance
                 pending_guard_turn_idx = None
                 pending_opp_last_block_adv = None
+                pending_guard_stance = "standing"
             else:
                 # Guard or sidestep does not immediately consume pending_opp_last_block_adv
                 turn_opp_block_adv = None
+                turn_guard_stance = (
+                    "crouching"
+                    if (new_action_type == "guard" and (p1_flags & FLAG_CROUCH))
+                    else "standing"
+                )
 
             pending_frame_adv = 0
             exchange_adv_locked = False
@@ -373,6 +408,7 @@ def extract_turns(
                 "move_id": new_move_id,
                 "frame_adv": turn_frame_adv,
                 "opp_last_block_adv": turn_opp_block_adv,
+                "guard_stance": turn_guard_stance,
                 "start_p1_hp": start_p1_hp,
                 "start_p2_hp": start_p2_hp,
                 "seen_null_move": False,

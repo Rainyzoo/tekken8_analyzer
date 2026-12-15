@@ -13,15 +13,21 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from analyzer.core_engine import audit_reasoning
+from analyzer.matchup_analyzer import (
+    analyze_matchups,
+    generate_matchup_report,
+)
 from analyzer.report_generator import (
     generate_match_report,
     generate_static_leo_cheatsheet,
 )
 from db.database import (
+    get_online_matches,
     init_db,
     insert_match,
     insert_raw_frame,
     insert_turn_event,
+    upsert_online_match,
 )
 from parser.move_classifier import (
     DEFAULT_MOVES_PATH,
@@ -40,6 +46,12 @@ from parser.turn_extractor import (
     deduplicate_and_sort_frames,
     extract_turns,
 )
+from tracker.wavu_wank_client import (
+    fetch_player_history,
+    normalize_fight_id,
+)
+
+DEFAULT_DB_PATH = str(PROJECT_ROOT / "data" / "tekken8.db")
 
 
 def _make_frame(
@@ -592,10 +604,134 @@ def run_demo(
     )
 
 
+def build_demo_online_matches(fight_id: str = "DEMO12345678") -> list[dict[str, Any]]:
+    """Build a deterministic 21-game Leo online ranked dataset for matchups --demo."""
+    specs = [
+        # (offset_min, p2_char, p2_id, p2_name, p1_r, p2_r, delta)
+        # Set 1 vs Jin (3 games within 10m: L, W, W)
+        (0, "Jin", "OPP_JIN1", "MishimaLab", 1, 3, -12.0),
+        (4, "Jin", "OPP_JIN1", "MishimaLab", 3, 2, +14.0),
+        (8, "Jin", "OPP_JIN1", "MishimaLab", 3, 1, +13.0),
+        # Set 2 vs Xiaoyu (3 games: L, L, L - weakest #1: 0/4 overall)
+        (40, "Xiaoyu", "OPP_XIAO1", "AOP_Master", 1, 3, -15.0),
+        (44, "Xiaoyu", "OPP_XIAO1", "AOP_Master", 0, 3, -14.0),
+        (48, "Xiaoyu", "OPP_XIAO1", "AOP_Master", 2, 3, -12.0),
+        # Set 3 vs Lili (3 games: L, L, W - weakest #2: 1/4 overall)
+        (90, "Lili", "OPP_LILI1", "Matterhorn", 0, 3, -14.0),
+        (94, "Lili", "OPP_LILI1", "Matterhorn", 1, 3, -13.0),
+        (98, "Lili", "OPP_LILI1", "Matterhorn", 3, 2, +15.0),
+        # Set 4 vs King (3 games: L, W, L)
+        (150, "King", "OPP_KING1", "GiantSwing", 2, 3, -11.0),
+        (154, "King", "OPP_KING1", "GiantSwing", 3, 1, +13.0),
+        (158, "King", "OPP_KING1", "GiantSwing", 1, 3, -12.0),
+        # Set 5 vs Dragunov (3 games: L, W, W)
+        (210, "Dragunov", "OPP_DRAG1", "WR2_Enjoyer", 2, 3, -11.0),
+        (214, "Dragunov", "OPP_DRAG1", "WR2_Enjoyer", 3, 1, +13.0),
+        (218, "Dragunov", "OPP_DRAG1", "WR2_Enjoyer", 3, 0, +12.0),
+        # Set 6 vs Bryan (2 games: W, W - excluded from Top 3 weakest since < 3 games)
+        (270, "Bryan", "OPP_BRY1", "TauntJet", 3, 1, +11.0),
+        (274, "Bryan", "OPP_BRY1", "TauntJet", 3, 2, +10.0),
+        # Additional single/2-game sets for Xiaoyu (L), Lili (L), King (W, L)
+        (330, "Xiaoyu", "OPP_XIAO2", "PhoenixStance", 1, 3, -13.0),
+        (360, "Lili", "OPP_LILI2", "SidestepQueen", 2, 3, -12.0),
+        (390, "King", "OPP_KING2", "ChainThrow", 3, 2, +13.0),
+        (394, "King", "OPP_KING2", "ChainThrow", 1, 3, -12.0),
+    ]
+
+    matches: list[dict[str, Any]] = []
+    base_ts = 1797300000
+    rating_cursor = 1850.0
+    from datetime import datetime, timezone
+
+    for idx, (offset_min, p2_char, p2_id, p2_name, p1_r, p2_r, delta) in enumerate(
+        specs, start=1
+    ):
+        ts = base_ts + offset_min * 60
+        played_at = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat(
+            timespec="seconds"
+        )
+        result = "win" if p1_r > p2_r else ("loss" if p1_r < p2_r else "draw")
+        matches.append(
+            {
+                "battle_id": f"{ts}:{fight_id}:{p2_id}",
+                "fight_id": fight_id,
+                "played_at": played_at,
+                "p1_char": "Leo",
+                "p2_char": p2_char,
+                "p2_fight_id": p2_id,
+                "p2_name": p2_name,
+                "p1_rounds": p1_r,
+                "p2_rounds": p2_r,
+                "result": result,
+                "p1_rating_before": round(rating_cursor, 1),
+                "p1_rating_delta": delta,
+                "p2_rating_before": 1840.0 + idx * 3.0,
+                "source": "wavu_wank",
+            }
+        )
+        rating_cursor += delta
+
+    return matches
+
+
+def run_sync_wank(
+    fight_id: str,
+    db_path: str = DEFAULT_DB_PATH,
+) -> str:
+    """Fetch player history from Wavu Wank and persist matches into SQLite."""
+    history = fetch_player_history(fight_id)
+    matches = history["matches"]
+    with closing(init_db(db_path)) as conn:
+        for match in matches:
+            upsert_online_match(conn, match)
+        total_stored = len(get_online_matches(conn, fight_id=history["fight_id"]))
+
+    lines = [
+        f"Synced Wavu Wank player: {history['player_name']} ({history['fight_id']}, platform={history['platform']})",
+        f"Source URL   : {history.get('source_url')}",
+        f"Fetched Games: {len(matches)} (Total stored in {db_path}: {total_stored})",
+    ]
+    if history.get("ratings"):
+        lines.append("Character Ratings:")
+        for r in history["ratings"]:
+            lines.append(
+                f"  - {r['char']}: μ {r['mu']} (σ² {r.get('sigma_sq')}, {r.get('games')} games)"
+            )
+    return "\n".join(lines)
+
+
+def run_matchups(
+    fight_id: str | None = None,
+    char_filter: str | None = None,
+    min_games: int = 3,
+    db_path: str = DEFAULT_DB_PATH,
+    demo: bool = False,
+) -> str:
+    """Analyze stored (or simulated demo) online matches and return Markdown report."""
+    norm_id = normalize_fight_id(fight_id) if fight_id else None
+
+    if demo:
+        demo_id = norm_id or "DEMO12345678"
+        with closing(init_db(":memory:")) as conn:
+            for match in build_demo_online_matches(fight_id=demo_id):
+                upsert_online_match(conn, match)
+            matches = get_online_matches(conn, fight_id=demo_id, p1_char=char_filter)
+    else:
+        with closing(init_db(db_path)) as conn:
+            matches = get_online_matches(conn, fight_id=norm_id, p1_char=char_filter)
+
+    summary = analyze_matchups(
+        matches,
+        char_filter=char_filter,
+        min_games=min_games,
+    )
+    return generate_matchup_report(summary)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="tekken8_analyzer",
-        description="Tekken 8 Leo tactical cheatsheet & deathmatch replay CLI",
+        description="Tekken 8 Leo tactical cheatsheet, replay demo & Wavu Wank matchup CLI",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -630,6 +766,52 @@ def main(argv: list[str] | None = None) -> int:
         help="Path to leo_moves.json",
     )
 
+    sync_parser = subparsers.add_parser(
+        "sync-wank",
+        help="Sync online ranked history from wank.wavu.wiki into SQLite",
+    )
+    sync_parser.add_argument(
+        "--fight-id",
+        required=True,
+        help="Tekken 8 Fight ID (e.g. XXXX-XXXX-XXXX or Polaris ID)",
+    )
+    sync_parser.add_argument(
+        "--db",
+        default=DEFAULT_DB_PATH,
+        help=f"SQLite database path (default: {DEFAULT_DB_PATH})",
+    )
+
+    mu_parser = subparsers.add_parser(
+        "matchups",
+        help="Analyze character matchup win rates, weakest Top 3, and set progression",
+    )
+    mu_parser.add_argument(
+        "--fight-id",
+        default=None,
+        help="Filter by Tekken 8 Fight ID",
+    )
+    mu_parser.add_argument(
+        "--char",
+        default=None,
+        help="Filter by player character (e.g. Leo)",
+    )
+    mu_parser.add_argument(
+        "--min-games",
+        type=int,
+        default=3,
+        help="Minimum games for weakest Top 3 recommendation (default: 3)",
+    )
+    mu_parser.add_argument(
+        "--db",
+        default=DEFAULT_DB_PATH,
+        help=f"SQLite database path (default: {DEFAULT_DB_PATH})",
+    )
+    mu_parser.add_argument(
+        "--demo",
+        action="store_true",
+        help="Run with simulated Leo PS5 ranked dataset in memory",
+    )
+
     args = parser.parse_args(argv)
     if args.command == "cheatsheet":
         print(
@@ -643,6 +825,18 @@ def main(argv: list[str] | None = None) -> int:
             run_demo(
                 db_path=args.db_path,
                 moves_path=args.moves_path,
+            )
+        )
+    elif args.command == "sync-wank":
+        print(run_sync_wank(fight_id=args.fight_id, db_path=args.db))
+    elif args.command == "matchups":
+        print(
+            run_matchups(
+                fight_id=args.fight_id,
+                char_filter=args.char,
+                min_games=args.min_games,
+                db_path=args.db,
+                demo=args.demo,
             )
         )
     return 0

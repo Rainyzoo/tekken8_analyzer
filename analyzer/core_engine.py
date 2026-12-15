@@ -68,10 +68,15 @@ def detect_missed_punishes(
 
         opp_adv_int = int(opp_adv)
         punish_window = abs(opp_adv_int)
+        guard_stance = str(event.get("guard_stance") or "standing").lower()
+        required_stance = "ws" if guard_stance == "crouching" else "standing"
+
         recommended_moves = [
             str(m["command"])
             for m in sorted_moves
             if int(m.get("startup", 999)) <= punish_window
+            and m.get("can_punish", True) is True
+            and str(m.get("stance", "standing")).lower() == required_stance
         ]
 
         move_id = event.get("p1_move_id")
@@ -81,14 +86,15 @@ def detect_missed_punishes(
                     "turn_id": event.get("turn_id"),
                     "match_id": event.get("match_id"),
                     "start_frame": event.get("start_frame"),
+                    "guard_stance": guard_stance,
                     "opp_last_block_adv": opp_adv_int,
                     "punish_window": punish_window,
                     "p1_move_id": None,
                     "used_startup": None,
                     "reason": "no_punish_attempted",
                     "detail": (
-                        f"가드 후 상대 불리 {opp_adv_int}F(딜캐 가능 {punish_window}F) "
-                        f"상황에서 반격 기술을 입력하지 않았습니다."
+                        f"{guard_stance} 가드 후 상대 불리 {opp_adv_int}F"
+                        f"(딜캐 가능 {punish_window}F) 상황에서 반격 기술을 입력하지 않았습니다."
                     ),
                     "recommended_moves": recommended_moves,
                 }
@@ -103,13 +109,14 @@ def detect_missed_punishes(
                     "turn_id": event.get("turn_id"),
                     "match_id": event.get("match_id"),
                     "start_frame": event.get("start_frame"),
+                    "guard_stance": guard_stance,
                     "opp_last_block_adv": opp_adv_int,
                     "punish_window": punish_window,
                     "p1_move_id": move_id,
                     "used_startup": used_startup,
                     "reason": "startup_too_slow",
                     "detail": (
-                        f"상대 불리 {opp_adv_int}F 상황에서 발동 {used_startup}F 기술"
+                        f"{guard_stance} 가드 후 상대 불리 {opp_adv_int}F 상황에서 발동 {used_startup}F 기술"
                         f"({move.get('command')})을 사용해 확정 딜캐({punish_window}F)를 놓쳤습니다."
                     ),
                     "recommended_moves": recommended_moves,
