@@ -704,6 +704,8 @@ def run_matchups(
     fight_id: str | None = None,
     char_filter: str | None = None,
     min_games: int = 3,
+    top_n: int = 3,
+    recent_n: int = 50,
     db_path: str = DEFAULT_DB_PATH,
     demo: bool = False,
 ) -> str:
@@ -724,6 +726,8 @@ def run_matchups(
         matches,
         char_filter=char_filter,
         min_games=min_games,
+        top_n=top_n,
+        recent_n=recent_n,
     )
     return generate_matchup_report(summary)
 
@@ -783,7 +787,7 @@ def main(argv: list[str] | None = None) -> int:
 
     mu_parser = subparsers.add_parser(
         "matchups",
-        help="Analyze character matchup win rates, weakest Top 3, and set progression",
+        help="Analyze character matchup win rates, tie-inclusive weakest Top N, rating bracket PnL, and trends",
     )
     mu_parser.add_argument(
         "--fight-id",
@@ -799,7 +803,19 @@ def main(argv: list[str] | None = None) -> int:
         "--min-games",
         type=int,
         default=3,
-        help="Minimum games for weakest Top 3 recommendation (default: 3)",
+        help="Minimum games for weakest Top N recommendation (default: 3)",
+    )
+    mu_parser.add_argument(
+        "--top",
+        type=int,
+        default=3,
+        help="Target count for weakest matchups Top N including ties (default: 3)",
+    )
+    mu_parser.add_argument(
+        "--recent",
+        type=int,
+        default=50,
+        help="Number of recent matches to compare against overall trend (default: 50)",
     )
     mu_parser.add_argument(
         "--db",
@@ -835,6 +851,8 @@ def main(argv: list[str] | None = None) -> int:
                 fight_id=args.fight_id,
                 char_filter=args.char,
                 min_games=args.min_games,
+                top_n=args.top,
+                recent_n=args.recent,
                 db_path=args.db,
                 demo=args.demo,
             )

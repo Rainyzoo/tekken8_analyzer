@@ -373,3 +373,275 @@ def test_cli_matchups_demo_and_sync_wank_offline(
     )
     assert "2전 1승 1패 (50.00%)" in mu_out
     assert "Xiaoyu" in mu_out
+
+
+def _make_match(
+    idx: int,
+    p2_char: str,
+    p1_rounds: int,
+    p2_rounds: int,
+    *,
+    p1_rating_before: float | None = 1500.0,
+    p1_rating_delta: float | None = 10.0,
+    p2_rating_before: float | None = 1500.0,
+    day: int = 1,
+) -> dict:
+    if p1_rounds > p2_rounds:
+        result = "win"
+    elif p1_rounds < p2_rounds:
+        result = "loss"
+    else:
+        result = "draw"
+    month = 1 + (idx // 28)
+    day_num = 1 + (idx % 28) if day == 1 else day
+    hour = idx % 24
+    minute = (idx * 7) % 60
+    return {
+        "battle_id": f"b_{idx:04d}",
+        "fight_id": "TEST1234",
+        "played_at": f"2026-{month:02d}-{day_num:02d}T{hour:02d}:{minute:02d}:00+00:00",
+        "p1_char": "Leo",
+        "p2_char": p2_char,
+        "p2_fight_id": f"OPP_{p2_char}",
+        "p2_name": f"Player_{p2_char}",
+        "p1_rounds": p1_rounds,
+        "p2_rounds": p2_rounds,
+        "result": result,
+        "p1_rating_before": p1_rating_before,
+        "p1_rating_delta": p1_rating_delta,
+        "p2_rating_before": p2_rating_before,
+        "source": "wavu_wank",
+    }
+
+
+def test_weakest_matchups_tie_inclusive_top_n() -> None:
+    matches: list[dict] = []
+    idx = 0
+    # Heihachi: 1W 3L -> 25.00% (rank 1)
+    for w in (True, False, False, False):
+        idx += 1
+        matches.append(_make_match(idx, "Heihachi", 3 if w else 1, 1 if w else 3))
+    # Leroy: 1W 2L -> 33.33% (rank 2)
+    for w in (True, False, False):
+        idx += 1
+        matches.append(_make_match(idx, "Leroy", 3 if w else 1, 1 if w else 3))
+    # Armor King: 2W 2L -> 50.00%, round_diff=-2 (rank 3 tied)
+    for p1r, p2r in ((3, 2), (3, 2), (0, 3), (1, 3)):
+        idx += 1
+        matches.append(_make_match(idx, "Armor King", p1r, p2r))
+    # Jun: 2W 2L -> 50.00%, round_diff=0 (rank 3 tied -> must not be truncated at top_n=3)
+    for p1r, p2r in ((3, 1), (3, 1), (1, 3), (1, 3)):
+        idx += 1
+        matches.append(_make_match(idx, "Jun", p1r, p2r))
+    # Bryan: 3W 1L -> 75.00% (excluded)
+    for w in (True, True, True, False):
+        idx += 1
+        matches.append(_make_match(idx, "Bryan", 3 if w else 1, 1 if w else 3))
+
+    summary_top3 = analyze_matchups(matches, char_filter="Leo", min_games=3, top_n=3)
+    weak3 = summary_top3["weakest_matchups"]
+    assert [m["p2_char"] for m in weak3] == ["Heihachi", "Leroy", "Armor King", "Jun"]
+    assert [m["rank"] for m in weak3] == [1, 2, 3, 3]
+    assert [m["is_tied"] for m in weak3] == [False, False, True, True]
+
+    report = generate_matchup_report(summary_top3)
+    assert "취약 매치업 Top 3 (최소 3판 기준, 공동 순위 포함)" in report
+    assert "| 3 (공동) | Armor King |" in report
+    assert "| 3 (공동) | Jun |" in report
+
+    summary_top2 = analyze_matchups(matches, char_filter="Leo", min_games=3, top_n=2)
+    weak2 = summary_top2["weakest_matchups"]
+    assert [m["p2_char"] for m in weak2] == ["Heihachi", "Leroy"]
+    assert [m["is_tied"] for m in weak2] == [False, False]
+
+
+def test_rating_brackets_classification_and_pnl() -> None:
+    specs = [
+        # much_higher: diff >= +100
+        (3, 1, 1500.0, 1600.0, +18.0),   # diff=+100
+        (1, 3, 1500.0, 1650.0, -6.0),    # diff=+150
+        # higher: 30 <= diff < 100
+        (3, 0, 1500.0, 1530.0, +12.0),   # diff=+30 boundary
+        (3, 1, 1500.0, 1580.0, +14.0),   # diff=+80
+        # even: -30 < diff < 30
+        (3, 2, 1500.0, 1529.0, +9.0),    # diff=+29
+        (2, 3, 1500.0, 1471.0, -10.0),   # diff=-29
+        (2, 2, 1500.0, 1500.0, 0.0),     # draw
+        # lower: -100 < diff <= -30
+        (1, 3, 1500.0, 1470.0, -12.0),   # diff=-30 boundary
+        (3, 0, 1500.0, 1401.0, +5.0),    # diff=-99
+        # much_lower: diff <= -100
+        (0, 3, 1500.0, 1400.0, -18.0),   # diff=-100 boundary
+        (1, 3, 1500.0, 1350.0, -20.0),   # diff=-150
+        # missing ratings (excluded from brackets, counted separately)
+        (3, 1, 1500.0, None, +10.0),
+        (1, 3, None, 1500.0, -10.0),
+    ]
+    matches = [
+        _make_match(
+            idx,
+            "Jin",
+            p1r,
+            p2r,
+            p1_rating_before=p1_b,
+            p2_rating_before=p2_b,
+            p1_rating_delta=delta,
+        )
+        for idx, (p1r, p2r, p1_b, p2_b, delta) in enumerate(specs, start=1)
+    ]
+
+    summary = analyze_matchups(matches, char_filter="Leo")
+    rb = summary["rating_brackets"]
+    assert rb["rated_games"] == 11
+    assert rb["missing_rating_games"] == 2
+    assert rb["total_net_rating_delta"] == -8.0
+
+    by_key = rb["by_key"]
+    assert by_key["much_higher"]["games"] == 2
+    assert by_key["much_higher"]["win_rate"] == 50.0
+    assert by_key["much_higher"]["avg_win_delta"] == 18.0
+    assert by_key["much_higher"]["avg_loss_delta"] == -6.0
+    assert by_key["much_higher"]["net_rating_delta"] == 12.0
+
+    assert by_key["higher"]["games"] == 2
+    assert by_key["higher"]["win_rate"] == 100.0
+    assert by_key["higher"]["avg_win_delta"] == 13.0
+    assert by_key["higher"]["avg_loss_delta"] is None
+    assert by_key["higher"]["net_rating_delta"] == 26.0
+
+    assert by_key["even"]["games"] == 3
+    assert by_key["even"]["draws"] == 1
+    assert by_key["even"]["avg_win_delta"] == 9.0
+    assert by_key["even"]["avg_loss_delta"] == -10.0
+    assert by_key["even"]["net_rating_delta"] == -1.0
+
+    assert by_key["lower"]["games"] == 2
+    assert by_key["lower"]["avg_win_delta"] == 5.0
+    assert by_key["lower"]["avg_loss_delta"] == -12.0
+    assert by_key["lower"]["net_rating_delta"] == -7.0
+
+    assert by_key["much_lower"]["games"] == 2
+    assert by_key["much_lower"]["win_rate"] == 0.0
+    assert by_key["much_lower"]["avg_win_delta"] is None
+    assert by_key["much_lower"]["avg_loss_delta"] == -19.0
+    assert by_key["much_lower"]["net_rating_delta"] == -38.0
+
+    report = generate_matchup_report(summary)
+    assert "상대 레이팅 구간별 승률 및 레이팅 손익 (Δμ)" in report
+    assert "레이팅 정보가 누락된 2전" in report
+
+
+def test_trend_analysis_recent_chunks_and_streaks() -> None:
+    # 25 matches chronologically: 4W, 3L, 8 alternating wins/losses, then recent 10 (5W, 2L, 3W)
+    outcomes = (
+        [True] * 4
+        + [False] * 3
+        + [True, False, True, False, True, False, True, False]
+        + [True] * 5
+        + [False] * 2
+        + [True] * 3
+    )
+    assert len(outcomes) == 25
+
+    rating = 1400.0
+    chronological: list[dict] = []
+    for idx, is_win in enumerate(outcomes, start=1):
+        delta = 10.0 if is_win else -8.0
+        chronological.append(
+            _make_match(
+                idx,
+                "Jin",
+                3 if is_win else 1,
+                1 if is_win else 3,
+                p1_rating_before=rating,
+                p1_rating_delta=delta,
+            )
+        )
+        rating += delta
+
+    # Pass in reverse order to verify internal chronological sorting
+    summary = analyze_matchups(list(reversed(chronological)), char_filter="Leo", recent_n=10)
+    trend = summary["trend_analysis"]
+
+    assert trend["overall"]["games"] == 25
+    assert trend["overall"]["wins"] == 16
+    assert trend["overall"]["losses"] == 9
+    assert trend["overall"]["max_win_streak"] == 5
+    assert trend["overall"]["max_loss_streak"] == 3
+    assert trend["overall"]["start_mu"] == 1400.0
+    assert trend["overall"]["end_mu"] == 1488.0
+    assert trend["overall"]["net_rating_delta"] == 88.0
+
+    assert trend["recent"]["games"] == 10
+    assert trend["recent"]["wins"] == 8
+    assert trend["recent"]["losses"] == 2
+    assert trend["recent"]["win_rate"] == 80.0
+    assert trend["recent"]["max_win_streak"] == 5
+    assert trend["recent"]["max_loss_streak"] == 2
+    assert trend["recent"]["net_rating_delta"] == 64.0
+    assert trend["win_rate_delta_pp"] == 16.0  # 80.0 - 64.0
+
+    chunks = trend["period_chunks"]
+    assert len(chunks) == 2  # min(5, max(1, 25 // 10)) == 2
+    assert chunks[0]["range_label"] == "1~13전"
+    assert chunks[0]["games"] == 13
+    assert chunks[1]["range_label"] == "14~25전"
+    assert chunks[1]["games"] == 12
+
+    # 500 games -> 5 chunks of 100 games each
+    large_matches = [
+        _make_match(i, "King", 3, 1, p1_rating_before=1500.0 + i, p1_rating_delta=1.0)
+        for i in range(1, 501)
+    ]
+    large_summary = analyze_matchups(large_matches, char_filter="Leo", recent_n=50)
+    large_chunks = large_summary["trend_analysis"]["period_chunks"]
+    assert [c["games"] for c in large_chunks] == [100, 100, 100, 100, 100]
+    assert [c["range_label"] for c in large_chunks] == [
+        "1~100전",
+        "101~200전",
+        "201~300전",
+        "301~400전",
+        "401~500전",
+    ]
+
+
+def test_clutch_stats_five_round_games() -> None:
+    round_pairs = [
+        (3, 2),  # clutch win
+        (3, 2),  # clutch win
+        (2, 3),  # clutch loss
+        (2, 3),  # clutch loss
+        (2, 3),  # clutch loss
+        (3, 0),
+        (3, 1),
+        (1, 3),
+        (0, 3),
+        (2, 2),  # draw, not full-set decisive
+    ]
+    matches = [_make_match(i, "Paul", r1, r2) for i, (r1, r2) in enumerate(round_pairs, start=1)]
+    summary = analyze_matchups(matches, char_filter="Leo")
+    clutch = summary["clutch_stats"]
+
+    assert clutch["games"] == 5
+    assert clutch["wins"] == 2
+    assert clutch["losses"] == 3
+    assert clutch["win_rate"] == 40.0
+    assert clutch["share_of_total_pct"] == 50.0
+
+
+def test_cli_matchups_demo_with_top_and_recent_options() -> None:
+    res = subprocess.run(
+        [sys.executable, "cli.py", "matchups", "--demo", "--top", "3", "--recent", "10"],
+        cwd=PROJECT_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    assert "풀세트(3:2 / 2:3) 클러치 승률" in res.stdout
+    assert "취약 매치업 Top 3 (최소 3판 기준, 공동 순위 포함)" in res.stdout
+    assert "상대 레이팅 구간별 승률 및 레이팅 손익 (Δμ)" in res.stdout
+    assert "최근 10전 vs 전체 추세 및 시간순 구간 흐름" in res.stdout
+    assert "동일 상대 연전 적응력" in res.stdout
+    assert "캐릭터별 매치업 전적" in res.stdout
+

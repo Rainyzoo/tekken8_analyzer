@@ -57,7 +57,7 @@ tekken8_analyzer/
 - **`deathmatch_analyzer.py`**: `analyze_adaptation`으로 데스 매치 초반/후반 적중률 변화와 15%p 이상 하락 기능군(`stagnated_buckets`)을 탐지하고, `recommend_counter_adjustment`로 최근 교전 반응(50% 이상 편향 시 CW/CCW/개기기/서서 가드)에 맞춘 역파훼 기술을 추천합니다.
 - **`report_generator.py`**: `generate_static_leo_cheatsheet`와 `generate_match_report`를 통해 일반 히트/CH(`on_hit_raw`/`on_ch_raw`)가 분리된 비고, 선자세·앉아 가드 구분 딜캐 표, 종합 매치 리포트를 생성합니다.
 - **`tracker/wavu_wank_client.py`**: `normalize_fight_id`, `parse_wank_payload`, `fetch_player_history`로 Wavu Wank(`wank.wavu.wiki`)의 PS5 Tekken Fight ID 플레이어 레이팅(`μ`, `σ²`) 및 온라인 매치 전적을 수집·파싱합니다.
-- **`analyzer/matchup_analyzer.py`**: `analyze_matchups`와 `generate_matchup_report`로 캐릭터별 승률, `min_games` 이상 상대 중 취약 매치업 Top 3, 동일 상대 연전(1판차 vs 2판차 vs 3판차+) 승률 추이 및 레이팅 누적 등락을 분석합니다.
+- **`analyzer/matchup_analyzer.py`**: `analyze_matchups`와 `generate_matchup_report`로 캐릭터별 승률, 공동 순위를 포함한 취약 매치업 Top N, 상대 레이팅 5구간 손익(`Δμ`), 최근 N전 vs 전체·시간순 구간 추세, 풀세트(3:2 / 2:3) 클러치 승률, 동일 상대 연전(1판차 vs 2판차 vs 3판차+) 적응력을 분석합니다.
 
 ### 4. `scripts/sync_frame_data.py` (프레임 데이터 동기화)
 - 1순위 Wavu Wiki(Cargo API `tracksLeft`/`tracksRight` 연동 → HTML movelist 폴백), 2순위 TekkenDocs API 순으로 레오 프레임 데이터를 조회해 `data/leo_tactical_overrides.json`과 커맨드 기준으로 병합합니다.
@@ -79,11 +79,11 @@ python3 cli.py demo
 # Wavu Wank에서 본인 PS5 Tekken Fight ID 온라인 전적을 SQLite DB로 동기화
 python3 cli.py sync-wank --fight-id XXXX-XXXX-XXXX --db data/tekken8.db
 
-# 저장된 온라인 전적 기반 취약 매치업 Top 3 & 연전 승률 추이 분석
-python3 cli.py matchups --char Leo --min-games 3 --db data/tekken8.db
+# 저장된 온라인 전적 기반 취약 매치업(공동 순위 Top N), 레이팅 구간 손익, 최근 N전 추세 & 연전 분석
+python3 cli.py matchups --char Leo --min-games 3 --top 3 --recent 50 --db data/tekken8.db
 
-# 네트워크 없이 샘플 온라인 전적으로 매치업/연전 분석 리포트 미리보기
-python3 cli.py matchups --demo
+# 네트워크 없이 샘플 온라인 전적으로 매치업/추세/클러치 분석 리포트 미리보기
+python3 cli.py matchups --demo --top 3 --recent 10
 ```
 
 ## 테스트 실행 방법
