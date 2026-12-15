@@ -364,7 +364,8 @@ def generate_match_report(
                 if miss["reason"] == "no_punish_attempted"
                 else f"발동 느림 ({miss['used_startup']}F > {miss['punish_window']}F)"
             )
-            rec_cmds = ", ".join(f"`{c}`" for c in miss["recommended_moves"][:4]) or "-"
+            top_recs = list(reversed(miss["recommended_moves"]))[:5]
+            rec_cmds = ", ".join(f"`{c}`" for c in top_recs) or "-"
             lines.append(
                 f"| {miss.get('match_id') or '-'} | {miss.get('start_frame') or '-'} | "
                 f"{stance_ko} | {miss['opp_last_block_adv']}F | {used_label} | {reason_ko} | {rec_cmds} |"

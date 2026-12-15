@@ -12,7 +12,7 @@ import pytest
 import cli
 from analyzer.core_engine import detect_missed_punishes
 from analyzer.matchup_analyzer import analyze_matchups, generate_matchup_report
-from analyzer.report_generator import _extract_special_remarks
+from analyzer.report_generator import _extract_special_remarks, generate_match_report
 from db.database import get_online_matches, init_db, upsert_online_match
 from parser.move_classifier import build_moves_map, load_moves
 from parser.turn_extractor import (
@@ -96,6 +96,13 @@ def test_standing_vs_crouching_guard_punish_recommendations(
     assert "ws+4,1+2" in crouch_15_recs
     assert "ws+2" in crouch_15_recs
     assert "iws+2" not in crouch_15_recs  # can_punish=False
+
+    report = generate_match_report([events[0]], leo_moves_map)
+    section2 = report.split("## 2. 확정 딜레이 캐치 누락 탐지")[1].split("## 3. 리즈닝 감사")[0]
+    for expected in ("`uf+1,2`", "`2,2`", "`1,4`"):
+        assert expected in section2
+    assert "`ws+4,1+2`" not in section2
+    assert "`ff+2`" not in section2
 
 
 def test_turn_extractor_crouching_blockstun_to_detect_missed_punishes(
