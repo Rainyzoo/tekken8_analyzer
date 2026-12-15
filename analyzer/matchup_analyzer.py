@@ -85,20 +85,22 @@ def _compute_window_metrics(window_matches: list[dict[str, Any]]) -> dict[str, A
 
     rated = [m for m in window_matches if m.get("p1_rating_before") is not None]
     if rated:
-        start_mu: float | None = round(float(rated[0]["p1_rating_before"]), 2)
+        start_rating: float | None = round(float(rated[0]["p1_rating_before"]), 1)
         last_before = float(rated[-1]["p1_rating_before"])
         last_delta = float(rated[-1].get("p1_rating_delta") or 0.0)
-        end_mu: float | None = round(last_before + last_delta, 2)
+        end_rating: float | None = round(last_before + last_delta, 1)
+        actual_rating_change: float | None = round(end_rating - start_rating, 1)
     else:
-        start_mu = None
-        end_mu = None
+        start_rating = None
+        end_rating = None
+        actual_rating_change = None
 
     deltas = [
         float(m["p1_rating_delta"])
         for m in window_matches
         if m.get("p1_rating_delta") is not None
     ]
-    net_rating_delta = round(sum(deltas), 2)
+    reported_delta_sum = round(sum(deltas), 2)
 
     start_date = _extract_date(window_matches[0].get("played_at")) if window_matches else ""
     end_date = _extract_date(window_matches[-1].get("played_at")) if window_matches else ""
@@ -114,9 +116,13 @@ def _compute_window_metrics(window_matches: list[dict[str, Any]]) -> dict[str, A
         "round_diff": rounds_won - rounds_lost,
         "max_win_streak": max_win_streak,
         "max_loss_streak": max_loss_streak,
-        "start_mu": start_mu,
-        "end_mu": end_mu,
-        "net_rating_delta": net_rating_delta,
+        "start_rating": start_rating,
+        "end_rating": end_rating,
+        "actual_rating_change": actual_rating_change,
+        "reported_delta_sum": reported_delta_sum,
+        "start_mu": start_rating,
+        "end_mu": end_rating,
+        "net_rating_delta": reported_delta_sum,
         "start_date": start_date,
         "end_date": end_date,
     }
@@ -433,29 +439,35 @@ def analyze_matchups(
     # Glicko-2 rating progression summary
     rated = [m for m in ordered if m.get("p1_rating_before") is not None]
     if rated:
-        first_before = float(rated[0]["p1_rating_before"])
-        net_delta = round(
+        start_rating = round(float(rated[0]["p1_rating_before"]), 1)
+        reported_delta_sum = round(
             sum(float(m.get("p1_rating_delta") or 0.0) for m in rated), 2
         )
         last_before = float(rated[-1]["p1_rating_before"])
         last_delta = float(rated[-1].get("p1_rating_delta") or 0.0)
-        current_mu = round(last_before + last_delta, 2)
+        end_rating = round(last_before + last_delta, 1)
+        actual_rating_change = round(end_rating - start_rating, 1)
         post_mus = [
             float(m["p1_rating_before"]) + float(m.get("p1_rating_delta") or 0.0)
             for m in rated
         ]
-        peak_mu = round(max([first_before] + post_mus), 2)
+        peak_mu = round(max([start_rating] + post_mus), 1)
     else:
-        first_before = None
-        net_delta = 0.0
-        current_mu = None
+        start_rating = None
+        end_rating = None
+        actual_rating_change = None
+        reported_delta_sum = 0.0
         peak_mu = None
 
     rating_summary = {
         "rated_games": len(rated),
-        "first_rating_before": first_before,
-        "current_mu": current_mu,
-        "net_delta": net_delta,
+        "start_rating": start_rating,
+        "end_rating": end_rating,
+        "actual_rating_change": actual_rating_change,
+        "reported_delta_sum": reported_delta_sum,
+        "first_rating_before": start_rating,
+        "current_mu": end_rating,
+        "net_delta": reported_delta_sum,
         "peak_mu": peak_mu,
     }
 
@@ -509,9 +521,16 @@ def generate_matchup_report(summary: dict[str, Any]) -> str:
     ]
 
     if rating["current_mu"] is not None:
+        end_r = rating.get("end_rating", rating["current_mu"])
+        start_r = rating.get("start_rating", rating.get("first_rating_before"))
+        actual_chg = rating.get("actual_rating_change")
+        if actual_chg is None and end_r is not None and start_r is not None:
+            actual_chg = round(float(end_r) - float(start_r), 1)
+        start_str = f"`μ {float(start_r):.1f}`" if start_r is not None else "-"
         lines.append(
-            f"- **Glicko-2 레이팅 추이:** 현재 `μ {rating['current_mu']:.1f}` "
-            f"(누적 {rating['net_delta']:+.1f} / 최고 `μ {rating['peak_mu']:.1f}`, {rating['rated_games']}전)"
+            f"- **Glicko-2 레이팅 추이:** 현재 `μ {float(end_r):.1f}` "
+            f"(실제 변동 {_fmt_opt_delta(actual_chg, 1)}, 시작 {start_str} / "
+            f"최고 `μ {rating['peak_mu']:.1f}`, {rating['rated_games']}전)"
         )
     else:
         lines.append("- **Glicko-2 레이팅 추이:** 레이팅 기록 없음")
@@ -556,7 +575,7 @@ def generate_matchup_report(summary: dict[str, Any]) -> str:
     if rb.get("rated_games", 0) > 0:
         lines.extend(
             [
-                "| 상대 레이팅 구간 | 경기 수 | 승 | 패 | 승률(%) | 승리 평균 Δμ | 패배 평균 Δμ | 누적 Δμ |",
+                "| 상대 레이팅 구간 | 경기 수 | 승 | 패 | 승률(%) | 승리 평균 Δμ | 패배 평균 Δμ | 표시 Δμ 합계 |",
                 "|---|---:|---:|---:|---:|---:|---:|---:|",
             ]
         )
@@ -584,7 +603,7 @@ def generate_matchup_report(summary: dict[str, Any]) -> str:
     if trend_overall and trend_overall.get("games", 0) > 0 and trend_recent is not None:
         lines.extend(
             [
-                "| 구분 | 경기 수 | 전적 | 승률(%) | 라운드 득실 | 시작 μ → 종료 μ | 누적 Δμ | 최장 연승/연패 |",
+                "| 구분 | 경기 수 | 전적 | 승률(%) | 라운드 득실 | 시작 μ → 종료 μ | 실제 μ 변동 | 최장 연승/연패 |",
                 "|---|---:|---|---:|---:|---|---:|---|",
             ]
         )
@@ -592,16 +611,19 @@ def generate_matchup_report(summary: dict[str, Any]) -> str:
             ("전체", trend_overall),
             (f"최근 {trend_recent['games']}전", trend_recent),
         ):
+            s_mu = metrics.get("start_rating", metrics.get("start_mu"))
+            e_mu = metrics.get("end_rating", metrics.get("end_mu"))
             mu_span = (
-                f"`μ {metrics['start_mu']:.1f}` → `μ {metrics['end_mu']:.1f}`"
-                if metrics["start_mu"] is not None and metrics["end_mu"] is not None
+                f"`μ {float(s_mu):.1f}` → `μ {float(e_mu):.1f}`"
+                if s_mu is not None and e_mu is not None
                 else "-"
             )
+            actual_str = _fmt_opt_delta(metrics.get("actual_rating_change"), 1)
             streak_str = f"{metrics['max_win_streak']}연승 / {metrics['max_loss_streak']}연패"
             lines.append(
                 f"| {label} | {metrics['games']} | {metrics['wins']}승 {metrics['losses']}패 | "
                 f"{metrics['win_rate']:.2f}% | {metrics['round_diff']:+d} | {mu_span} | "
-                f"{metrics['net_rating_delta']:+.1f} | {streak_str} |"
+                f"{actual_str} | {streak_str} |"
             )
         if trend.get("win_rate_delta_pp") is not None:
             lines.append("")
@@ -614,22 +636,34 @@ def generate_matchup_report(summary: dict[str, Any]) -> str:
             lines.extend(
                 [
                     "",
-                    "| 구간 | 경기 범위 | 기간 | 경기 수 | 승 | 패 | 승률(%) | 누적 Δμ | 구간 종료 μ |",
-                    "|---|---|---|---|---:|---:|---:|---:|---:|",
+                    "| 구간 | 경기 범위 | 기간 | 경기 수 | 승 | 패 | 승률(%) | 시작 μ → 종료 μ | 실제 μ 변동 |",
+                    "|---|---|---|---|---:|---:|---:|---|---:|",
                 ]
             )
             for chunk in chunks:
                 s_date = chunk.get("start_date") or "-"
                 e_date = chunk.get("end_date") or "-"
                 period_str = f"{s_date} ~ {e_date}" if s_date != e_date else s_date
-                end_mu_str = (
-                    f"`μ {chunk['end_mu']:.1f}`" if chunk.get("end_mu") is not None else "-"
+                cs_mu = chunk.get("start_rating", chunk.get("start_mu"))
+                ce_mu = chunk.get("end_rating", chunk.get("end_mu"))
+                chunk_mu_span = (
+                    f"`μ {float(cs_mu):.1f}` → `μ {float(ce_mu):.1f}`"
+                    if cs_mu is not None and ce_mu is not None
+                    else "-"
                 )
+                chunk_actual_str = _fmt_opt_delta(chunk.get("actual_rating_change"), 1)
                 lines.append(
                     f"| 구간 {chunk['chunk_index']} | {chunk['range_label']} | {period_str} | "
                     f"{chunk['games']} | {chunk['wins']} | {chunk['losses']} | "
-                    f"{chunk['win_rate']:.2f}% | {chunk['net_rating_delta']:+.1f} | {end_mu_str} |"
+                    f"{chunk['win_rate']:.2f}% | {chunk_mu_span} | {chunk_actual_str} |"
                 )
+
+        lines.append("")
+        lines.append(
+            "- *각주: Wavu Wank의 개별 경기 정수 `Δμ`는 반올림/내림 오차가 누적되므로, "
+            "연속 구간 추세(상단 요약·표 3)는 `실제 μ 변동(종료 μ - 시작 μ)`을 사용하고 "
+            "비연속 경기를 묶는 표 2(상대 레이팅 구간별 손익)는 상대 비교용 `표시 Δμ 합계`를 사용합니다.*"
+        )
     else:
         lines.append("- 시간순 추세를 계산할 경기 기록이 없습니다.")
 

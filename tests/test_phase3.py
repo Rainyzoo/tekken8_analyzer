@@ -568,6 +568,10 @@ def test_trend_analysis_recent_chunks_and_streaks() -> None:
     assert trend["overall"]["losses"] == 9
     assert trend["overall"]["max_win_streak"] == 5
     assert trend["overall"]["max_loss_streak"] == 3
+    assert trend["overall"]["start_rating"] == 1400.0
+    assert trend["overall"]["end_rating"] == 1488.0
+    assert trend["overall"]["actual_rating_change"] == 88.0
+    assert trend["overall"]["reported_delta_sum"] == 88.0
     assert trend["overall"]["start_mu"] == 1400.0
     assert trend["overall"]["end_mu"] == 1488.0
     assert trend["overall"]["net_rating_delta"] == 88.0
@@ -578,6 +582,8 @@ def test_trend_analysis_recent_chunks_and_streaks() -> None:
     assert trend["recent"]["win_rate"] == 80.0
     assert trend["recent"]["max_win_streak"] == 5
     assert trend["recent"]["max_loss_streak"] == 2
+    assert trend["recent"]["actual_rating_change"] == 64.0
+    assert trend["recent"]["reported_delta_sum"] == 64.0
     assert trend["recent"]["net_rating_delta"] == 64.0
     assert trend["win_rate_delta_pp"] == 16.0  # 80.0 - 64.0
 
@@ -585,8 +591,14 @@ def test_trend_analysis_recent_chunks_and_streaks() -> None:
     assert len(chunks) == 2  # min(5, max(1, 25 // 10)) == 2
     assert chunks[0]["range_label"] == "1~13전"
     assert chunks[0]["games"] == 13
+    assert chunks[0]["actual_rating_change"] == round(
+        chunks[0]["end_rating"] - chunks[0]["start_rating"], 1
+    )
     assert chunks[1]["range_label"] == "14~25전"
     assert chunks[1]["games"] == 12
+    assert chunks[1]["actual_rating_change"] == round(
+        chunks[1]["end_rating"] - chunks[1]["start_rating"], 1
+    )
 
     # 500 games -> 5 chunks of 100 games each
     large_matches = [
@@ -641,7 +653,79 @@ def test_cli_matchups_demo_with_top_and_recent_options() -> None:
     assert "풀세트(3:2 / 2:3) 클러치 승률" in res.stdout
     assert "취약 매치업 Top 3 (최소 3판 기준, 공동 순위 포함)" in res.stdout
     assert "상대 레이팅 구간별 승률 및 레이팅 손익 (Δμ)" in res.stdout
+    assert "표시 Δμ 합계" in res.stdout
     assert "최근 10전 vs 전체 추세 및 시간순 구간 흐름" in res.stdout
+    assert "실제 μ 변동" in res.stdout
     assert "동일 상대 연전 적응력" in res.stdout
     assert "캐릭터별 매치업 전적" in res.stdout
+
+
+def test_actual_rating_change_vs_reported_delta_sum_rounding_drift() -> None:
+    # Simulate Wavu Wank +1.0 integer rounding/floor drift between consecutive matches
+    # 10 alternating games: +6 win, -7 loss => reported_delta_sum = -5.0, actual change = +4.0
+    matches: list[dict] = []
+    rating_before = 1400.0
+    for idx in range(1, 11):
+        is_win = idx % 2 == 1
+        delta = 6.0 if is_win else -7.0
+        matches.append(
+            _make_match(
+                idx,
+                "Jin",
+                3 if is_win else 1,
+                1 if is_win else 3,
+                p1_rating_before=rating_before,
+                p1_rating_delta=delta,
+                p2_rating_before=rating_before,
+            )
+        )
+        rating_before = rating_before + delta + 1.0  # +1.0 drift after every game
+
+    summary = analyze_matchups(matches, char_filter="Leo", recent_n=4)
+
+    rs = summary["rating_summary"]
+    assert rs["start_rating"] == 1400.0
+    assert rs["end_rating"] == 1404.0
+    assert rs["actual_rating_change"] == 4.0
+    assert rs["reported_delta_sum"] == -5.0
+
+    overall_tr = summary["trend_analysis"]["overall"]
+    assert overall_tr["start_rating"] == 1400.0
+    assert overall_tr["end_rating"] == 1404.0
+    assert overall_tr["actual_rating_change"] == 4.0
+    assert overall_tr["reported_delta_sum"] == -5.0
+
+    recent_tr = summary["trend_analysis"]["recent"]
+    assert recent_tr["start_rating"] == 1403.0
+    assert recent_tr["end_rating"] == 1404.0
+    assert recent_tr["actual_rating_change"] == 1.0
+    assert recent_tr["reported_delta_sum"] == -2.0
+
+    chunks = summary["trend_analysis"]["period_chunks"]
+    assert len(chunks) == 1
+    assert chunks[0]["start_rating"] == 1400.0
+    assert chunks[0]["end_rating"] == 1404.0
+    assert chunks[0]["actual_rating_change"] == 4.0
+    assert chunks[0]["reported_delta_sum"] == -5.0
+
+    report = generate_matchup_report(summary)
+    top_line = [ln for ln in report.splitlines() if "Glicko-2 레이팅 추이" in ln][0]
+    assert "현재 `μ 1404.0`" in top_line
+    assert "실제 변동 +4.0" in top_line
+    assert "시작 `μ 1400.0`" in top_line
+    assert "-5.0" not in top_line
+
+    section2 = report.split("## 2. 상대 레이팅 구간별 승률 및 레이팅 손익 (Δμ)")[1].split("## 3.")[0]
+    assert "표시 Δμ 합계" in section2
+    assert "-5.0" in section2
+
+    section3 = report.split("## 3. 최근 4전 vs 전체 추세 및 시간순 구간 흐름")[1].split("## 4.")[0]
+    assert "실제 μ 변동" in section3
+    assert "시작 μ → 종료 μ" in section3
+    assert "+4.0" in section3
+    assert "+1.0" in section3
+    assert "-5.0" not in section3
+    assert "-2.0" not in section3
+    assert "Wavu Wank의 개별 경기 정수 `Δμ`는 반올림/내림 오차" in section3
+
 
