@@ -1,0 +1,419 @@
+"""Markdown tactical cheatsheet and replay analysis report generators."""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from typing import Any
+
+from analyzer.core_engine import (
+    audit_reasoning,
+    calculate_advantage_ev,
+    detect_missed_punishes,
+)
+from analyzer.deathmatch_analyzer import (
+    analyze_adaptation,
+    recommend_counter_adjustment,
+)
+from parser.move_classifier import (
+    classify_move,
+    filter_practical_moves,
+    recommend_step_counter,
+)
+
+BUCKET_LABELS_KO = {
+    "fast_poke": "빠른 견제기 (fast_poke)",
+    "mid_poke": "중단 견제기 (mid_poke)",
+    "low_poke": "하단 견제기 (low_poke)",
+    "heavy_mixup": "강력 이지/압박 (heavy_mixup)",
+    "homing": "호밍기 (homing)",
+    "evasive_armor": "회피/아머기 (evasive_armor)",
+    "other": "기타 (other)",
+}
+
+REACTION_LABELS_KO = {
+    "step_cw": "시계 횡신 (CW)",
+    "step_ccw": "반시계 횡신 (CCW)",
+    "mash": "개기기/반격 시도 (Mash)",
+    "stand_guard": "서서 가드 (Stand Guard)",
+    "other": "기타/방어 유지",
+}
+
+
+def _format_frame(value: int) -> str:
+    return f"+{value}" if value > 0 else str(value)
+
+
+def _extract_special_remarks(move: dict[str, Any]) -> str:
+    """Summarize stance transitions, knockdown, Heat Engager, and tracking notes."""
+    notes = str(move.get("notes") or "")
+    notes_lower = notes.lower()
+    command = str(move.get("command") or "")
+    on_hit = int(move.get("on_hit") or 0)
+    on_ch = int(move.get("on_ch") or 0)
+
+    tags: list[str] = []
+
+    if command in ("f+4", "b+1,4"):
+        tags.append("KNK 자세 이행(가드 이득은 자세 내 프레임)")
+    elif "knk" in notes_lower:
+        tags.append("KNK 자세 이행 옵션")
+
+    if "bok" in notes_lower:
+        tags.append("BOK 자세 이행")
+
+    if "enter cd" in notes_lower:
+        tags.append("df 입력 시 CD 이행")
+
+    if "heat engager" in notes_lower:
+        tags.append("Heat Engager")
+    if "heat dash" in notes_lower:
+        tags.append("Heat Dash 가능")
+    if "tornado" in notes_lower:
+        tags.append("Tornado")
+
+    if move.get("is_homing") or "homing" in notes_lower:
+        tags.append("호밍(양방향 추적)")
+    if move.get("is_power_crush") or "power crush" in notes_lower:
+        tags.append("파워 크러시")
+    if move.get("is_evasive") or "parr" in notes_lower:
+        tags.append("반격/회피")
+
+    if "knockdown" in notes_lower or on_hit >= 25:
+        tags.append("다운/띄우기 시동")
+    elif command in ("df+3", "ff+2", "ws+4,1+2", "1+2"):
+        tags.append("히트 시 다운/추가타 상태")
+
+    if "staggers on block" in notes_lower:
+        tags.append("가드 시 비틀거림")
+    if "clean hit" in notes_lower:
+        tags.append("클린 히트(+2)")
+    if "balcony break" in notes_lower:
+        tags.append("발코니 브레이크")
+    if "ltg" in notes_lower:
+        tags.append("번개(LTG) 연계")
+    if "whiffs vs ssl" in notes_lower:
+        tags.append("반시계 횡신 약점")
+    if "jail from 1st block" in notes_lower:
+        tags.append("1타 가드 시 2타 연속 가드")
+    if on_ch >= 14 and on_ch > on_hit:
+        tags.append(f"CH 시 {_format_frame(on_ch)} 강화")
+
+    return " / ".join(tags) if tags else "-"
+
+
+def generate_static_leo_cheatsheet(
+    moves: list[dict[str, Any]], max_difficulty: int = 3
+) -> str:
+    """Generate a Markdown tactical cheatsheet for Leo filtered by max_difficulty."""
+    practical = filter_practical_moves(moves, max_difficulty=max_difficulty)
+    by_cmd = {m["command"]: m for m in practical}
+
+    lines: list[str] = [
+        "# 철권 8 레오(Leo) 실전 전술 치트시트",
+        "",
+        f"- **실전 난이도 필터:** `execution_difficulty <= {max_difficulty}` (총 {len(practical)}/{len(moves)}개 기술)",
+        "- **참고:** 표의 비고란에는 자세 이행(`KNK`/`BOK`/`CD`), `Heat Engager`, `Tornado`, 다운/띄우기 여부를 명시해 일반 서서 이득 프레임과 구분했습니다.",
+        "",
+        "## 1. 유리 프레임 구간별 추천 기능군 및 대표 기술",
+        "",
+        "| 유리 구간 | 추천 기능군 | 대표 기술 | 커맨드 | 발동 | 판정 | 가드 | 히트 | 카운터 | 비고 (자세/특수 판정) |",
+        "|---|---|---|---|---:|---|---:|---:|---:|---|",
+    ]
+
+    def _pick_by_commands(cmds: list[str]) -> list[dict[str, Any]]:
+        selected: list[dict[str, Any]] = []
+        for cmd in cmds:
+            if cmd in by_cmd:
+                selected.append(by_cmd[cmd])
+        return selected
+
+    bands = [
+        (
+            "+1 ~ +3 (소이득)",
+            [
+                ("fast_poke", _pick_by_commands(["1,2"]) or [m for m in practical if classify_move(m) == "fast_poke"][:1]),
+                ("mid_poke", _pick_by_commands(["df+1"]) or [m for m in practical if classify_move(m) == "mid_poke"][:1]),
+                ("low_poke", _pick_by_commands(["b+1+4", "qcf+1"]) or [m for m in practical if classify_move(m) == "low_poke"][:2]),
+            ],
+        ),
+        (
+            "+4 ~ +6 (중이득)",
+            [
+                ("mid_poke", _pick_by_commands(["ff+2", "df+1"]) or [m for m in practical if classify_move(m) == "mid_poke"][:1]),
+                ("homing", _pick_by_commands(["df+3"]) or [m for m in practical if classify_move(m) == "homing"][:1]),
+                ("low_poke", _pick_by_commands(["qcf+1", "b+1+4"]) or [m for m in practical if classify_move(m) == "low_poke"][:1]),
+            ],
+        ),
+        (
+            "+7 ~ +9 (대이득)",
+            [
+                ("heavy_mixup", _pick_by_commands(["f+4", "b+1,4", "f+1+2"]) or [m for m in practical if classify_move(m) == "heavy_mixup"][:2]),
+                ("mid_poke", _pick_by_commands(["df+2", "uf+4"]) or [m for m in practical if classify_move(m) == "mid_poke"][:1]),
+                ("low_poke", _pick_by_commands(["db+4", "b+1+4"]) or [m for m in practical if classify_move(m) == "low_poke"][:1]),
+                ("evasive_armor", _pick_by_commands(["1+2"]) or [m for m in practical if classify_move(m) == "evasive_armor"][:1]),
+            ],
+        ),
+    ]
+
+    for band_label, entries in bands:
+        for bucket_name, move_list in entries:
+            for move in move_list:
+                lines.append(
+                    f"| {band_label} | {BUCKET_LABELS_KO.get(bucket_name, bucket_name)} | "
+                    f"{move['name']} | `{move['command']}` | {move['startup']}F | {move['hit_level']} | "
+                    f"{_format_frame(move['on_block'])} | {_format_frame(move['on_hit'])} | "
+                    f"{_format_frame(move['on_ch'])} | {_extract_special_remarks(move)} |"
+                )
+
+    lines.extend(
+        [
+            "",
+            "## 2. 시계(CW) / 반시계(CCW) / 양방향(호밍) 추적기 요약",
+            "",
+            "| 추적 방향 | 기술명 | 커맨드 | 발동 | 판정 | 가드 | 히트 | 비고 (자세/특수 판정) |",
+            "|---|---|---|---:|---|---:|---:|---|",
+        ]
+    )
+
+    homing_moves = [m for m in practical if m.get("is_homing")]
+    cw_moves = [
+        m for m in recommend_step_counter(practical, "cw", max_startup=25) if not m.get("is_homing")
+    ]
+    ccw_moves = [
+        m for m in recommend_step_counter(practical, "ccw", max_startup=25) if not m.get("is_homing")
+    ]
+
+    for label, group in (
+        ("양방향 (호밍)", homing_moves),
+        ("시계 (CW)", cw_moves),
+        ("반시계 (CCW)", ccw_moves),
+    ):
+        for move in group:
+            lines.append(
+                f"| {label} | {move['name']} | `{move['command']}` | {move['startup']}F | "
+                f"{move['hit_level']} | {_format_frame(move['on_block'])} | "
+                f"{_format_frame(move['on_hit'])} | {_extract_special_remarks(move)} |"
+            )
+
+    lines.extend(
+        [
+            "",
+            "## 3. 주요 딜캐 및 특수 확정타 요약",
+            "",
+            "| 상황 구분 | 기술명 | 커맨드 | 발동 | 판정 | 가드 | 히트/카운터 | 비고 (자세/특수 판정) |",
+            "|---|---|---|---:|---|---:|---:|---|",
+        ]
+    )
+
+    punish_specs = [
+        ("선자세 10F 딜캐", "1,2"),
+        ("선자세 13F 딜캐", "df+1"),
+        ("선자세 14F 딜캐", "ff+2"),
+        ("선자세 15F 띄우기", "df+2"),
+        ("선자세 15F 컷킥", "uf+4"),
+        ("기상 11F 히트 인게이저", "ws+4,1+2"),
+        ("기상 15F 띄우기", "ws+2"),
+        ("하단 CH +14 확정타", "b+1+4"),
+        ("중단 숄더 CH 콤보", "f+1+2"),
+        ("파워 크러시 역전", "1+2"),
+    ]
+    for role_label, cmd in punish_specs:
+        move = by_cmd.get(cmd)
+        if move is None:
+            continue
+        hit_ch = f"{_format_frame(move['on_hit'])} / CH {_format_frame(move['on_ch'])}"
+        lines.append(
+            f"| {role_label} | {move['name']} | `{move['command']}` | {move['startup']}F | "
+            f"{move['hit_level']} | {_format_frame(move['on_block'])} | {hit_ch} | "
+            f"{_extract_special_remarks(move)} |"
+        )
+
+    return "\n".join(lines)
+
+
+def generate_match_report(
+    events: list[dict[str, Any]],
+    moves_map: dict[int, dict[str, Any]],
+    match_turns_list: list[list[dict[str, Any]]] | None = None,
+) -> str:
+    """Combine core engine and deathmatch analytics into a structured Markdown report."""
+    adv_ev = calculate_advantage_ev(events, moves_map)
+    missed_punishes = detect_missed_punishes(events, moves_map)
+    audited = audit_reasoning(events, moves_map)
+
+    if match_turns_list is None:
+        grouped_by_match: dict[Any, list[dict[str, Any]]] = defaultdict(list)
+        for event in events:
+            if event.get("match_id") is not None:
+                grouped_by_match[event["match_id"]].append(event)
+        match_turns_list = list(grouped_by_match.values()) if grouped_by_match else [events]
+
+    adaptation = analyze_adaptation(match_turns_list, moves_map)
+    counter_adj = recommend_counter_adjustment(events, moves_map)
+
+    total_turns = len(events)
+    total_matches = len(match_turns_list)
+    total_net_dmg = sum(int(e.get("net_damage") or 0) for e in events)
+    verdict_counts = Counter(e.get("reasoning_verdict") for e in audited)
+
+    lines: list[str] = [
+        "# 철권 8 레오(Leo) 리플레이 분석 리포트",
+        "",
+        f"- **분석 매치 수:** {total_matches}판 | **총 교전 턴 수:** {total_turns}턴 | **누적 순대미지:** {total_net_dmg:+d}",
+        (
+            f"- **리즈닝 판정 분포:** `valid_read` {verdict_counts.get('valid_read', 0)}회 / "
+            f"`unjustified_risk` {verdict_counts.get('unjustified_risk', 0)}회 / "
+            f"`autopilot_repeat` {verdict_counts.get('autopilot_repeat', 0)}회"
+        ),
+        "",
+        "## 1. 유리 프레임(+1~+9) 기능군별 기대값 (eDMG)",
+        "",
+    ]
+
+    if adv_ev:
+        lines.extend(
+            [
+                "| 전술 기능군 | 사용 횟수 | 선택 비율(%) | 성공률(%) | 평균 순대미지(eDMG) |",
+                "|---|---:|---:|---:|---:|",
+            ]
+        )
+        sorted_buckets = sorted(
+            adv_ev.items(),
+            key=lambda kv: (-float(kv[1]["edmg"]), -int(kv[1]["count"])),
+        )
+        for bucket, stats in sorted_buckets:
+            lines.append(
+                f"| {BUCKET_LABELS_KO.get(bucket, bucket)} | {stats['count']} | "
+                f"{stats['pick_rate']:.2f}% | {stats['success_rate']:.2f}% | {stats['edmg']:.2f} |"
+            )
+    else:
+        lines.append("- `+1~+9` 유리 프레임 교전 기록이 없습니다.")
+
+    lines.extend(["", "## 2. 확정 딜레이 캐치 누락 탐지", ""])
+    if missed_punishes:
+        lines.extend(
+            [
+                "| 매치 ID | 프레임 | 상대 불리 | 입력 기술 | 사유 | 추천 딜캐 |",
+                "|---|---:|---:|---|---|---|",
+            ]
+        )
+        for miss in missed_punishes:
+            used_id = miss.get("p1_move_id")
+            used_label = (
+                f"`{moves_map[used_id]['command']}` ({miss['used_startup']}F)"
+                if used_id is not None and used_id in moves_map
+                else "미입력 (가드/대기)"
+            )
+            reason_ko = (
+                "반격 미입력"
+                if miss["reason"] == "no_punish_attempted"
+                else f"발동 느림 ({miss['used_startup']}F > {miss['punish_window']}F)"
+            )
+            cmd_to_move = {m["command"]: m for m in moves_map.values()}
+            punish_cmds = [
+                c
+                for c in miss["recommended_moves"]
+                if not cmd_to_move.get(c, {}).get("is_evasive", False)
+            ]
+            rec_cmds = ", ".join(f"`{c}`" for c in punish_cmds[:4]) or "-"
+            lines.append(
+                f"| {miss.get('match_id') or '-'} | {miss.get('start_frame') or '-'} | "
+                f"{miss['opp_last_block_adv']}F | {used_label} | {reason_ko} | {rec_cmds} |"
+            )
+    else:
+        lines.append("- `-10F` 이하 가드 후 딜레이 캐치 누락이 발견되지 않았습니다.")
+
+    lines.extend(["", "## 3. 리즈닝 감사 (Reasoning Audit)", ""])
+    flagged = [
+        entry
+        for entry in audited
+        if entry.get("reasoning_verdict") in ("unjustified_risk", "autopilot_repeat")
+    ]
+    if flagged:
+        lines.extend(
+            [
+                "| 매치 ID | 시작 프레임 | 상황(유/불리) | 기술 | 판정 | 추론 의도 |",
+                "|---|---:|---:|---|---|---|",
+            ]
+        )
+        for entry in flagged:
+            mid = entry.get("p1_move_id")
+            move_label = (
+                f"`{moves_map[mid]['command']}` ({moves_map[mid]['name']})"
+                if mid is not None and mid in moves_map
+                else "-"
+            )
+            adv_val = entry.get("frame_adv")
+            adv_str = _format_frame(int(adv_val)) if adv_val is not None else "-"
+            lines.append(
+                f"| {entry.get('match_id') or '-'} | {entry.get('start_frame') or '-'} | "
+                f"{adv_str}F | {move_label} | `{entry['reasoning_verdict']}` | "
+                f"`{entry['inferred_intent']}` |"
+            )
+    else:
+        lines.append("- 비합리적 리스크(`unjustified_risk`) 또는 습관성 연타(`autopilot_repeat`)가 감지되지 않았습니다.")
+
+    lines.extend(["", "## 4. 데스 매치 패턴 적응 분석", ""])
+    if adaptation["bucket_trends"]:
+        lines.append(
+            f"- **구간 분할:** 초반 {adaptation['early_match_count']}판 vs 후반 {adaptation['late_match_count']}판"
+        )
+        if adaptation["stagnated_buckets"]:
+            stagnated_str = ", ".join(
+                f"`{b}`" for b in adaptation["stagnated_buckets"]
+            )
+            lines.append(
+                f"- **패턴 고착·상대 적응 경보 (`>=15%p` 하락):** {stagnated_str}"
+            )
+        else:
+            lines.append("- **패턴 고착 경보:** 후반 적중률이 15%p 이상 하락한 기능군이 없습니다.")
+
+        lines.extend(
+            [
+                "",
+                "| 전술 기능군 | 초반 사용 | 초반 성공률 | 후반 사용 | 후반 성공률 | 증감(%p) | 상태 |",
+                "|---|---:|---:|---:|---:|---:|---|",
+            ]
+        )
+        for bucket, trend in adaptation["bucket_trends"].items():
+            delta_str = (
+                f"{trend['delta_pp']:+.2f}%p" if trend["delta_pp"] is not None else "N/A"
+            )
+            status = "고착/파훼 위험" if trend["stagnated"] else "유지/안정"
+            lines.append(
+                f"| {BUCKET_LABELS_KO.get(bucket, bucket)} | {trend['early_count']} | "
+                f"{trend['early_success_rate']:.2f}% | {trend['late_count']} | "
+                f"{trend['late_success_rate']:.2f}% | {delta_str} | {status} |"
+            )
+    else:
+        lines.append("- 비교 가능한 다전 매치 데이터가 부족합니다.")
+
+    lines.extend(["", "## 5. 최근 반응 기반 역파훼 추천", ""])
+    if counter_adj["sample_size"] == 0:
+        lines.append(f"- {counter_adj['reason']}")
+    else:
+        rates_summary = ", ".join(
+            f"{REACTION_LABELS_KO.get(k, k)}: {v:.1f}%"
+            for k, v in counter_adj["reaction_rates"].items()
+            if v > 0
+        )
+        lines.append(
+            f"- **최근 {counter_adj['sample_size']}회 유리 프레임 교전 반응 분포:** {rates_summary}"
+        )
+        lines.append(f"- **권장 전략 (`{counter_adj['strategy']}`):** {counter_adj['reason']}")
+        if counter_adj["recommended_moves"]:
+            lines.extend(
+                [
+                    "",
+                    "| 우선 추천 기술 | 커맨드 | 발동 | 판정 | 가드 | 히트 | 비고 |",
+                    "|---|---|---:|---|---:|---:|---|",
+                ]
+            )
+            for move in counter_adj["recommended_moves"]:
+                lines.append(
+                    f"| {move['name']} | `{move['command']}` | {move['startup']}F | "
+                    f"{move['hit_level']} | {_format_frame(move['on_block'])} | "
+                    f"{_format_frame(move['on_hit'])} | {_extract_special_remarks(move)} |"
+                )
+
+    return "\n".join(lines)

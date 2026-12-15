@@ -1,0 +1,652 @@
+"""Command-line interface for tekken8_analyzer cheatsheet and deathmatch demo."""
+
+from __future__ import annotations
+
+import argparse
+from contextlib import closing
+from pathlib import Path
+import sys
+from typing import Any
+
+PROJECT_ROOT = Path(__file__).resolve().parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from analyzer.core_engine import audit_reasoning
+from analyzer.report_generator import (
+    generate_match_report,
+    generate_static_leo_cheatsheet,
+)
+from db.database import (
+    init_db,
+    insert_match,
+    insert_raw_frame,
+    insert_turn_event,
+)
+from parser.move_classifier import (
+    DEFAULT_MOVES_PATH,
+    build_moves_map,
+    load_moves,
+)
+from parser.turn_extractor import (
+    FLAG_ATTACK,
+    FLAG_BLOCKSTUN,
+    FLAG_COUNTER,
+    FLAG_GUARD,
+    FLAG_HITSTUN,
+    FLAG_NONE,
+    FLAG_STEP_CCW,
+    FLAG_STEP_CW,
+    deduplicate_and_sort_frames,
+    extract_turns,
+)
+
+
+def _make_frame(
+    match_id: str,
+    frame_num: int,
+    p1_move_id: int | None = None,
+    p2_move_id: int | None = None,
+    p1_rem: int = 0,
+    p2_rem: int = 0,
+    p1_flags: int = FLAG_NONE,
+    p2_flags: int = FLAG_NONE,
+    p1_hp: int = 180,
+    p2_hp: int = 180,
+    distance: float = 1.6,
+) -> dict[str, Any]:
+    return {
+        "match_id": match_id,
+        "game_frame_count": frame_num,
+        "p1_move_id": p1_move_id,
+        "p2_move_id": p2_move_id,
+        "p1_rem_recovery": p1_rem,
+        "p2_rem_recovery": p2_rem,
+        "p1_state_flags": p1_flags,
+        "p2_state_flags": p2_flags,
+        "p1_hp": p1_hp,
+        "p2_hp": p2_hp,
+        "distance": distance,
+    }
+
+
+def _emit_neutral_gap(
+    frames: list[dict[str, Any]],
+    match_id: str,
+    cursor: int,
+    count: int,
+    p1_hp: int,
+    p2_hp: int,
+    distance: float = 1.6,
+) -> int:
+    for offset in range(count):
+        frames.append(
+            _make_frame(
+                match_id,
+                cursor + offset,
+                p1_hp=p1_hp,
+                p2_hp=p2_hp,
+                distance=distance,
+            )
+        )
+    return cursor + count
+
+
+def _emit_p1_attack(
+    frames: list[dict[str, Any]],
+    match_id: str,
+    cursor: int,
+    p1_hp: int,
+    p2_hp: int,
+    move_id: int,
+    startup: int,
+    outcome: str,
+    dmg: int,
+    adv_on_end: int,
+    opp_step_flag: int = FLAG_NONE,
+    distance: float = 1.6,
+    add_dup_and_hitstop: bool = False,
+    leave_recovery_open: bool = False,
+) -> tuple[int, int, int]:
+    """Append a realistic 60fps P1 attack sequence and return (next_cursor, p1_hp, p2_hp)."""
+    # Startup phase (keep compact 2 frames for readability while preserving exact frame_num order)
+    frames.append(
+        _make_frame(
+            match_id,
+            cursor,
+            p1_move_id=move_id,
+            p1_rem=startup,
+            p2_rem=0,
+            p1_flags=FLAG_ATTACK,
+            p2_flags=opp_step_flag,
+            p1_hp=p1_hp,
+            p2_hp=p2_hp,
+            distance=distance,
+        )
+    )
+    if add_dup_and_hitstop:
+        # Intentional duplicate game_frame_count (should be dropped by dedup)
+        frames.append(
+            _make_frame(
+                match_id,
+                cursor,
+                p1_move_id=move_id,
+                p1_rem=99,
+                p2_rem=99,
+                p1_flags=FLAG_ATTACK,
+                p2_flags=FLAG_NONE,
+                p1_hp=p1_hp,
+                p2_hp=p2_hp,
+                distance=distance,
+            )
+        )
+
+    cursor += max(1, startup - 1)
+
+    new_p1_hp, new_p2_hp = p1_hp, p2_hp
+    p1_contact_flags = FLAG_ATTACK
+    p2_contact_flags = opp_step_flag
+
+    if outcome == "hit":
+        new_p2_hp -= dmg
+        p2_contact_flags |= FLAG_HITSTUN
+        p1_rem_contact = 12
+        p2_rem_contact = 12 + adv_on_end
+    elif outcome == "counter":
+        new_p2_hp -= dmg
+        p2_contact_flags |= FLAG_COUNTER
+        p1_rem_contact = 12
+        p2_rem_contact = 12 + adv_on_end
+    elif outcome in ("blocked_plus", "blocked_safe"):
+        p2_contact_flags |= FLAG_BLOCKSTUN | FLAG_GUARD
+        if adv_on_end >= 0:
+            p1_rem_contact = 10
+            p2_rem_contact = 10 + adv_on_end
+        else:
+            p2_rem_contact = 10
+            p1_rem_contact = 10 + abs(adv_on_end)
+    elif outcome == "punished":
+        new_p1_hp -= dmg
+        p1_contact_flags |= FLAG_HITSTUN
+        p1_rem_contact = 18
+        p2_rem_contact = 10
+    else:  # whiffed
+        p1_rem_contact = 12
+        p2_rem_contact = 0
+
+    frames.append(
+        _make_frame(
+            match_id,
+            cursor,
+            p1_move_id=move_id,
+            p1_rem=p1_rem_contact,
+            p2_rem=p2_rem_contact,
+            p1_flags=p1_contact_flags,
+            p2_flags=p2_contact_flags,
+            p1_hp=new_p1_hp,
+            p2_hp=new_p2_hp,
+            distance=distance,
+        )
+    )
+    if add_dup_and_hitstop and p1_rem_contact > 0 and p2_rem_contact > 0:
+        # 2 frames of hitstop freeze (same rem_recovery and HP)
+        for hs in (1, 2):
+            frames.append(
+                _make_frame(
+                    match_id,
+                    cursor + hs,
+                    p1_move_id=move_id,
+                    p1_rem=p1_rem_contact,
+                    p2_rem=p2_rem_contact,
+                    p1_flags=p1_contact_flags,
+                    p2_flags=p2_contact_flags,
+                    p1_hp=new_p1_hp,
+                    p2_hp=new_p2_hp,
+                    distance=distance,
+                )
+            )
+        cursor += 3
+    else:
+        cursor += 1
+
+    # Recovery tail
+    if leave_recovery_open and adv_on_end > 0:
+        frames.append(
+            _make_frame(
+                match_id,
+                cursor,
+                p1_move_id=None,
+                p1_rem=0,
+                p2_rem=adv_on_end,
+                p1_flags=FLAG_NONE,
+                p2_flags=p2_contact_flags,
+                p1_hp=new_p1_hp,
+                p2_hp=new_p2_hp,
+                distance=distance,
+            )
+        )
+        cursor += 1
+    else:
+        frames.append(
+            _make_frame(
+                match_id,
+                cursor,
+                p1_move_id=None,
+                p1_rem=0,
+                p2_rem=0,
+                p1_flags=FLAG_NONE,
+                p2_flags=FLAG_NONE,
+                p1_hp=new_p1_hp,
+                p2_hp=new_p2_hp,
+                distance=distance,
+            )
+        )
+        cursor += 1
+
+    return cursor, new_p1_hp, new_p2_hp
+
+
+def _emit_p1_guard_blockstun(
+    frames: list[dict[str, Any]],
+    match_id: str,
+    cursor: int,
+    p1_hp: int,
+    p2_hp: int,
+    opp_move_id: int,
+    opp_on_block: int,
+    follow_up_punish_move_id: int | None = None,
+    follow_up_startup: int = 0,
+    follow_up_dmg: int = 0,
+) -> tuple[int, int, int]:
+    """Emit P1 guarding an opponent move at opp_on_block (e.g. -13), optionally punishing."""
+    opp_minus = abs(opp_on_block)
+    p1_rem = 12
+    p2_rem = 12 + opp_minus
+
+    frames.append(
+        _make_frame(
+            match_id,
+            cursor,
+            p1_move_id=None,
+            p2_move_id=opp_move_id,
+            p1_rem=0,
+            p2_rem=0,
+            p1_flags=FLAG_GUARD,
+            p2_flags=FLAG_ATTACK,
+            p1_hp=p1_hp,
+            p2_hp=p2_hp,
+        )
+    )
+    cursor += 1
+    frames.append(
+        _make_frame(
+            match_id,
+            cursor,
+            p1_move_id=None,
+            p2_move_id=opp_move_id,
+            p1_rem=p1_rem,
+            p2_rem=p2_rem,
+            p1_flags=FLAG_GUARD | FLAG_BLOCKSTUN,
+            p2_flags=FLAG_ATTACK,
+            p1_hp=p1_hp,
+            p2_hp=p2_hp,
+        )
+    )
+    cursor += 1
+
+    if follow_up_punish_move_id is None:
+        # P1 fails to punish; opponent recovers to 0
+        cursor = _emit_neutral_gap(frames, match_id, cursor, 16, p1_hp, p2_hp)
+        return cursor, p1_hp, p2_hp
+
+    # P1 exits blockstun with p2 still recovering for opp_minus frames and attempts punish
+    outcome = "hit" if follow_up_startup <= opp_minus else "blocked_safe"
+    adv_end = 5 if outcome == "hit" else -3
+    return _emit_p1_attack(
+        frames,
+        match_id,
+        cursor,
+        p1_hp,
+        p2_hp,
+        move_id=follow_up_punish_move_id,
+        startup=follow_up_startup,
+        outcome=outcome,
+        dmg=follow_up_dmg,
+        adv_on_end=adv_end,
+    )
+
+
+def build_demo_deathmatch_frames() -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
+    """Build a deterministic 6-match Leo vs Jin deathmatch raw_frames simulation."""
+    sim_data: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+
+    for idx in range(1, 7):
+        match_id = f"demo_m{idx}"
+        match_meta = {
+            "match_id": match_id,
+            "played_at": f"2026-12-15T14:{idx:02d}:00Z",
+            "p1_char": "Leo",
+            "p2_char": "Jin",
+            "match_type": "deathmatch",
+            "version_tag": "3.03.01",
+        }
+        frames: list[dict[str, Any]] = []
+        cursor = 100
+        p1_hp = 180
+        p2_hp = 180
+
+        if idx <= 3:
+            # Early matches: df+1 (+7) -> b+1+4 / qcf+1 low_pokes succeed strongly
+            for rep in range(2):
+                cursor, p1_hp, p2_hp = _emit_p1_attack(
+                    frames,
+                    match_id,
+                    cursor,
+                    p1_hp,
+                    p2_hp,
+                    move_id=102,  # df+1
+                    startup=13,
+                    outcome="hit",
+                    dmg=13,
+                    adv_on_end=7,
+                    add_dup_and_hitstop=(idx == 1 and rep == 0),
+                    leave_recovery_open=True,
+                )
+                cursor, p1_hp, p2_hp = _emit_p1_attack(
+                    frames,
+                    match_id,
+                    cursor,
+                    p1_hp,
+                    p2_hp,
+                    move_id=103 if rep == 0 else 111,  # b+1+4 or qcf+1
+                    startup=19 if rep == 0 else 18,
+                    outcome="counter" if rep == 0 else "hit",
+                    dmg=34 if rep == 0 else 18,
+                    adv_on_end=4,
+                )
+                cursor = _emit_neutral_gap(frames, match_id, cursor, 16, p1_hp, p2_hp)
+
+            if idx == 2:
+                # Guarded -13 move without punishing -> missed punish
+                cursor, p1_hp, p2_hp = _emit_p1_guard_blockstun(
+                    frames,
+                    match_id,
+                    cursor,
+                    p1_hp,
+                    p2_hp,
+                    opp_move_id=901,
+                    opp_on_block=-13,
+                    follow_up_punish_move_id=None,
+                )
+            elif idx == 3:
+                # Blocked -5 move followed by reckless df+1 mash -> unjustified_risk
+                cursor, p1_hp, p2_hp = _emit_p1_attack(
+                    frames,
+                    match_id,
+                    cursor,
+                    p1_hp,
+                    p2_hp,
+                    move_id=102,
+                    startup=13,
+                    outcome="blocked_safe",
+                    dmg=0,
+                    adv_on_end=-5,
+                )
+                cursor, p1_hp, p2_hp = _emit_p1_attack(
+                    frames,
+                    match_id,
+                    cursor,
+                    p1_hp,
+                    p2_hp,
+                    move_id=102,
+                    startup=13,
+                    outcome="punished",
+                    dmg=24,
+                    adv_on_end=0,
+                )
+                cursor = _emit_neutral_gap(frames, match_id, cursor, 16, p1_hp, p2_hp)
+
+        elif idx in (4, 5):
+            # Late matches 4~5: opponent adapts to low_pokes (blocked/punished), mid_pokes stay solid
+            for rep in range(2):
+                cursor, p1_hp, p2_hp = _emit_p1_attack(
+                    frames,
+                    match_id,
+                    cursor,
+                    p1_hp,
+                    p2_hp,
+                    move_id=102,  # df+1
+                    startup=13,
+                    outcome="hit",
+                    dmg=13,
+                    adv_on_end=7,
+                    leave_recovery_open=True,
+                )
+                cursor, p1_hp, p2_hp = _emit_p1_attack(
+                    frames,
+                    match_id,
+                    cursor,
+                    p1_hp,
+                    p2_hp,
+                    move_id=103 if rep == 0 else 111,  # b+1+4 / qcf+1 adapted!
+                    startup=19 if rep == 0 else 18,
+                    outcome="blocked_safe" if rep == 0 else "punished",
+                    dmg=0 if rep == 0 else 28,
+                    adv_on_end=-12,
+                )
+                cursor = _emit_neutral_gap(frames, match_id, cursor, 16, p1_hp, p2_hp)
+
+            if idx == 4:
+                # Guarded -13 move and used slow 15F df+2 -> startup_too_slow missed punish
+                cursor, p1_hp, p2_hp = _emit_p1_guard_blockstun(
+                    frames,
+                    match_id,
+                    cursor,
+                    p1_hp,
+                    p2_hp,
+                    opp_move_id=902,
+                    opp_on_block=-13,
+                    follow_up_punish_move_id=106,  # df+2 (15F)
+                    follow_up_startup=15,
+                    follow_up_dmg=0,
+                )
+            elif idx == 5:
+                # Repeat df+1 (102) 3 times consecutively -> autopilot_repeat (while mid_poke stays solid)
+                for rep_idx in range(3):
+                    cursor, p1_hp, p2_hp = _emit_p1_attack(
+                        frames,
+                        match_id,
+                        cursor,
+                        p1_hp,
+                        p2_hp,
+                        move_id=102,
+                        startup=13,
+                        outcome="hit" if rep_idx < 2 else "blocked_safe",
+                        dmg=13 if rep_idx < 2 else 0,
+                        adv_on_end=7 if rep_idx < 2 else -1,
+                    )
+                    cursor = _emit_neutral_gap(
+                        frames, match_id, cursor, 16, p1_hp, p2_hp
+                    )
+
+        else:
+            # Match 6: low_poke remains shut down, and in the last 5 advantage exchanges
+            # opponent sidesteps CW 4 out of 5 times (80%) -> recommend_counter_adjustment('cw')
+            cursor, p1_hp, p2_hp = _emit_p1_attack(
+                frames,
+                match_id,
+                cursor,
+                p1_hp,
+                p2_hp,
+                move_id=102,
+                startup=13,
+                outcome="hit",
+                dmg=13,
+                adv_on_end=7,
+                leave_recovery_open=True,
+            )
+            cursor, p1_hp, p2_hp = _emit_p1_attack(
+                frames,
+                match_id,
+                cursor,
+                p1_hp,
+                p2_hp,
+                move_id=103,
+                startup=19,
+                outcome="blocked_safe",
+                dmg=0,
+                adv_on_end=-12,
+            )
+            cursor = _emit_neutral_gap(frames, match_id, cursor, 16, p1_hp, p2_hp)
+
+            for step_turn in range(5):
+                # Setup +5 advantage via df+1 hit, then follow-up advantage exchange
+                cursor, p1_hp, p2_hp = _emit_p1_attack(
+                    frames,
+                    match_id,
+                    cursor,
+                    p1_hp,
+                    p2_hp,
+                    move_id=102,
+                    startup=13,
+                    outcome="hit",
+                    dmg=13,
+                    adv_on_end=5,
+                    leave_recovery_open=True,
+                )
+                opp_flag = FLAG_STEP_CW if step_turn < 4 else FLAG_NONE
+                follow_move = 112 if step_turn < 4 else 110  # f+1+2 linear vs CW, ff+2 guarded
+                follow_startup = 17 if step_turn < 4 else 14
+                follow_outcome = "whiffed" if step_turn < 4 else "blocked_safe"
+                cursor, p1_hp, p2_hp = _emit_p1_attack(
+                    frames,
+                    match_id,
+                    cursor,
+                    p1_hp,
+                    p2_hp,
+                    move_id=follow_move,
+                    startup=follow_startup,
+                    outcome=follow_outcome,
+                    dmg=0,
+                    adv_on_end=0,
+                    opp_step_flag=opp_flag,
+                    distance=1.7,
+                )
+                cursor = _emit_neutral_gap(frames, match_id, cursor, 16, p1_hp, p2_hp)
+
+        sim_data.append((match_meta, frames))
+
+    return sim_data
+
+
+def run_cheatsheet(
+    moves_path: str | Path = DEFAULT_MOVES_PATH,
+    max_difficulty: int = 3,
+) -> str:
+    moves = load_moves(moves_path)
+    return generate_static_leo_cheatsheet(moves, max_difficulty=max_difficulty)
+
+
+def run_demo(
+    db_path: str = ":memory:",
+    moves_path: str | Path = DEFAULT_MOVES_PATH,
+) -> str:
+    moves = load_moves(moves_path)
+    moves_map = build_moves_map(moves)
+    sim_matches = build_demo_deathmatch_frames()
+
+    with closing(init_db(db_path)) as conn:
+        for match_meta, raw_frames in sim_matches:
+            insert_match(conn, match_meta)
+            # Persist deduplicated raw_frames into SQLite raw_frames table
+            for frame in deduplicate_and_sort_frames(raw_frames):
+                insert_raw_frame(conn, frame)
+
+            # Exercise full raw_frames (including duplicates & hitstop) in extract_turns
+            extracted = extract_turns(raw_frames, moves_map)
+            audited = audit_reasoning(extracted, moves_map)
+            for turn in audited:
+                turn["match_id"] = match_meta["match_id"]
+                insert_turn_event(conn, turn)
+
+        persisted_events = [
+            dict(row)
+            for row in conn.execute(
+                "SELECT * FROM turn_events ORDER BY match_id, start_frame, turn_id"
+            ).fetchall()
+        ]
+
+    grouped_matches: list[list[dict[str, Any]]] = []
+    by_match: dict[str, list[dict[str, Any]]] = {}
+    for event in persisted_events:
+        mid = str(event["match_id"])
+        if mid not in by_match:
+            by_match[mid] = []
+            grouped_matches.append(by_match[mid])
+        by_match[mid].append(event)
+
+    return generate_match_report(
+        persisted_events,
+        moves_map,
+        match_turns_list=grouped_matches,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="tekken8_analyzer",
+        description="Tekken 8 Leo tactical cheatsheet & deathmatch replay CLI",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    cs_parser = subparsers.add_parser(
+        "cheatsheet",
+        help="Print static Leo tactical cheatsheet from data/leo_moves.json",
+    )
+    cs_parser.add_argument(
+        "--max-difficulty",
+        type=int,
+        default=3,
+        help="Maximum execution_difficulty to include (default: 3)",
+    )
+    cs_parser.add_argument(
+        "--moves-path",
+        default=str(DEFAULT_MOVES_PATH),
+        help="Path to leo_moves.json",
+    )
+
+    demo_parser = subparsers.add_parser(
+        "demo",
+        help="Run 6-match deathmatch raw_frames -> SQLite -> report simulation",
+    )
+    demo_parser.add_argument(
+        "--db-path",
+        default=":memory:",
+        help="SQLite database path (default: :memory:)",
+    )
+    demo_parser.add_argument(
+        "--moves-path",
+        default=str(DEFAULT_MOVES_PATH),
+        help="Path to leo_moves.json",
+    )
+
+    args = parser.parse_args(argv)
+    if args.command == "cheatsheet":
+        print(
+            run_cheatsheet(
+                moves_path=args.moves_path,
+                max_difficulty=args.max_difficulty,
+            )
+        )
+    elif args.command == "demo":
+        print(
+            run_demo(
+                db_path=args.db_path,
+                moves_path=args.moves_path,
+            )
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
