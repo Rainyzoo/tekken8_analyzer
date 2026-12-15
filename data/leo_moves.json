@@ -15,7 +15,8 @@
     "tracks_ccw": false,
     "weak_to_cw": false,
     "weak_to_ccw": true,
-    "execution_difficulty": 1
+    "execution_difficulty": 1,
+    "notes": "Jail from 1st block; Combo from 1st hit; Enter KNK r28 with b (-9/+2)"
   },
   {
     "move_id": 102,
@@ -33,7 +34,8 @@
     "tracks_ccw": false,
     "weak_to_cw": true,
     "weak_to_ccw": true,
-    "execution_difficulty": 1
+    "execution_difficulty": 1,
+    "notes": ""
   },
   {
     "move_id": 103,
@@ -41,8 +43,8 @@
     "command": "b+1+4",
     "startup": 19,
     "hit_level": "low",
-    "on_block": -13,
-    "on_hit": 4,
+    "on_block": -12,
+    "on_hit": 3,
     "on_ch": 14,
     "is_homing": false,
     "is_power_crush": false,
@@ -51,7 +53,8 @@
     "tracks_ccw": false,
     "weak_to_cw": false,
     "weak_to_ccw": true,
-    "execution_difficulty": 1
+    "execution_difficulty": 1,
+    "notes": ""
   },
   {
     "move_id": 104,
@@ -60,8 +63,8 @@
     "startup": 17,
     "hit_level": "mid",
     "on_block": -9,
-    "on_hit": 5,
-    "on_ch": 28,
+    "on_hit": 6,
+    "on_ch": 27,
     "is_homing": true,
     "is_power_crush": false,
     "is_evasive": false,
@@ -69,7 +72,8 @@
     "tracks_ccw": true,
     "weak_to_cw": false,
     "weak_to_ccw": false,
-    "execution_difficulty": 1
+    "execution_difficulty": 1,
+    "notes": "Homing; Balcony Break"
   },
   {
     "move_id": 105,
@@ -77,9 +81,9 @@
     "command": "db+4",
     "startup": 20,
     "hit_level": "low",
-    "on_block": -26,
-    "on_hit": 16,
-    "on_ch": 16,
+    "on_block": -31,
+    "on_hit": 2,
+    "on_ch": 33,
     "is_homing": false,
     "is_power_crush": false,
     "is_evasive": false,
@@ -87,7 +91,8 @@
     "tracks_ccw": true,
     "weak_to_cw": true,
     "weak_to_ccw": false,
-    "execution_difficulty": 2
+    "execution_difficulty": 2,
+    "notes": "Clean hit +2; Staggers on block; Causes float on hit if db+4,1 is input"
   },
   {
     "move_id": 106,
@@ -96,8 +101,8 @@
     "startup": 15,
     "hit_level": "mid",
     "on_block": -13,
-    "on_hit": 32,
-    "on_ch": 32,
+    "on_hit": 28,
+    "on_ch": 28,
     "is_homing": false,
     "is_power_crush": false,
     "is_evasive": false,
@@ -105,7 +110,8 @@
     "tracks_ccw": false,
     "weak_to_cw": true,
     "weak_to_ccw": true,
-    "execution_difficulty": 1
+    "execution_difficulty": 1,
+    "notes": ""
   },
   {
     "move_id": 107,
@@ -123,7 +129,8 @@
     "tracks_ccw": false,
     "weak_to_cw": true,
     "weak_to_ccw": true,
-    "execution_difficulty": 1
+    "execution_difficulty": 1,
+    "notes": "Can input with u+4; Less forward movement"
   },
   {
     "move_id": 108,
@@ -141,7 +148,8 @@
     "tracks_ccw": true,
     "weak_to_cw": true,
     "weak_to_ccw": false,
-    "execution_difficulty": 2
+    "execution_difficulty": 2,
+    "notes": "Knee; Stance moves may be delayed by 11F; 4f timestop on CH; Enter CD r23 with df (-5/+1/+5)"
   },
   {
     "move_id": 109,
@@ -149,9 +157,9 @@
     "command": "b+1,4",
     "startup": 18,
     "hit_level": "mid",
-    "on_block": 8,
-    "on_hit": 14,
-    "on_ch": 18,
+    "on_block": 9,
+    "on_hit": 15,
+    "on_ch": 19,
     "is_homing": false,
     "is_power_crush": false,
     "is_evasive": false,
@@ -159,7 +167,8 @@
     "tracks_ccw": false,
     "weak_to_cw": false,
     "weak_to_ccw": true,
-    "execution_difficulty": 2
+    "execution_difficulty": 2,
+    "notes": "Knee; Combo from 1st CH; Interrupt with i5 from 1st block; Whiffs vs SSL from 1st block"
   },
   {
     "move_id": 110,
@@ -168,8 +177,8 @@
     "startup": 14,
     "hit_level": "mid",
     "on_block": -9,
-    "on_hit": 20,
-    "on_ch": 20,
+    "on_hit": 8,
+    "on_ch": 8,
     "is_homing": false,
     "is_power_crush": false,
     "is_evasive": false,
@@ -177,7 +186,8 @@
     "tracks_ccw": true,
     "weak_to_cw": true,
     "weak_to_ccw": false,
-    "execution_difficulty": 2
+    "execution_difficulty": 2,
+    "notes": "Balcony Break; Gain LTG -9a on hit with 1+2; 5 chip damage on block"
   },
   {
     "move_id": 111,
@@ -187,7 +197,7 @@
     "hit_level": "low",
     "on_block": -13,
     "on_hit": -1,
-    "on_ch": 28,
+    "on_ch": 11,
     "is_homing": false,
     "is_power_crush": false,
     "is_evasive": false,
@@ -195,25 +205,27 @@
     "tracks_ccw": false,
     "weak_to_cw": false,
     "weak_to_ccw": true,
-    "execution_difficulty": 3
+    "execution_difficulty": 3,
+    "notes": ""
   },
   {
     "move_id": 112,
-    "name": "파워 크러시",
+    "name": "숄더 (철산고)",
     "command": "f+1+2",
-    "startup": 25,
+    "startup": 17,
     "hit_level": "mid",
-    "on_block": -12,
-    "on_hit": 20,
-    "on_ch": 20,
+    "on_block": -14,
+    "on_hit": 10,
+    "on_ch": 56,
     "is_homing": false,
-    "is_power_crush": true,
+    "is_power_crush": false,
     "is_evasive": false,
     "tracks_cw": false,
     "tracks_ccw": false,
     "weak_to_cw": true,
     "weak_to_ccw": true,
-    "execution_difficulty": 1
+    "execution_difficulty": 1,
+    "notes": "Balcony Break; Shoulder"
   },
   {
     "move_id": 113,
@@ -222,8 +234,8 @@
     "startup": 11,
     "hit_level": "mid",
     "on_block": -12,
-    "on_hit": 20,
-    "on_ch": 20,
+    "on_hit": 4,
+    "on_ch": 4,
     "is_homing": false,
     "is_power_crush": false,
     "is_evasive": false,
@@ -231,17 +243,18 @@
     "tracks_ccw": true,
     "weak_to_cw": true,
     "weak_to_ccw": false,
-    "execution_difficulty": 2
+    "execution_difficulty": 2,
+    "notes": "Heat Engager; Heat Dash +5, +43d (+35); Shoulder; Combo from 1st hit; Interrupt with i5 from 1st block; Alternate input CD.4,1+2"
   },
   {
     "move_id": 114,
     "name": "기상 어퍼",
     "command": "ws+2",
-    "startup": 16,
+    "startup": 15,
     "hit_level": "mid",
     "on_block": -13,
-    "on_hit": 34,
-    "on_ch": 34,
+    "on_hit": 28,
+    "on_ch": 28,
     "is_homing": false,
     "is_power_crush": false,
     "is_evasive": false,
@@ -249,25 +262,27 @@
     "tracks_ccw": false,
     "weak_to_cw": true,
     "weak_to_ccw": true,
-    "execution_difficulty": 2
+    "execution_difficulty": 2,
+    "notes": ""
   },
   {
     "move_id": 115,
-    "name": "쌍장",
+    "name": "쌍장 (파워 크러시)",
     "command": "1+2",
-    "startup": 17,
+    "startup": 22,
     "hit_level": "mid",
     "on_block": -12,
-    "on_hit": 22,
-    "on_ch": 22,
+    "on_hit": 11,
+    "on_ch": 11,
     "is_homing": false,
-    "is_power_crush": false,
+    "is_power_crush": true,
     "is_evasive": false,
     "tracks_cw": true,
     "tracks_ccw": false,
     "weak_to_cw": false,
     "weak_to_ccw": true,
-    "execution_difficulty": 1
+    "execution_difficulty": 1,
+    "notes": "Balcony Break; -7 frame advantage and 10 chip damage on block after absorbing an attack in power crush state"
   },
   {
     "move_id": 116,
@@ -276,8 +291,8 @@
     "startup": 5,
     "hit_level": "high",
     "on_block": 0,
-    "on_hit": 16,
-    "on_ch": 16,
+    "on_hit": 0,
+    "on_ch": 0,
     "is_homing": false,
     "is_power_crush": false,
     "is_evasive": true,
@@ -285,17 +300,18 @@
     "tracks_ccw": false,
     "weak_to_cw": true,
     "weak_to_ccw": true,
-    "execution_difficulty": 4
+    "execution_difficulty": 4,
+    "notes": "Parries high and mid punches and kicks"
   },
   {
     "move_id": 117,
     "name": "뒷발 올려차기",
     "command": "db+3",
-    "startup": 23,
+    "startup": 31,
     "hit_level": "high",
-    "on_block": -9,
-    "on_hit": 35,
-    "on_ch": 35,
+    "on_block": -8,
+    "on_hit": 38,
+    "on_ch": 38,
     "is_homing": false,
     "is_power_crush": false,
     "is_evasive": false,
@@ -303,17 +319,18 @@
     "tracks_ccw": false,
     "weak_to_cw": true,
     "weak_to_ccw": true,
-    "execution_difficulty": 4
+    "execution_difficulty": 4,
+    "notes": "No crouching state"
   },
   {
     "move_id": 118,
     "name": "즉발 기상어퍼",
     "command": "iws+2",
-    "startup": 16,
+    "startup": 15,
     "hit_level": "mid",
     "on_block": -13,
-    "on_hit": 34,
-    "on_ch": 34,
+    "on_hit": 28,
+    "on_ch": 28,
     "is_homing": false,
     "is_power_crush": false,
     "is_evasive": false,
@@ -321,6 +338,7 @@
     "tracks_ccw": true,
     "weak_to_cw": true,
     "weak_to_ccw": false,
-    "execution_difficulty": 5
+    "execution_difficulty": 5,
+    "notes": ""
   }
 ]

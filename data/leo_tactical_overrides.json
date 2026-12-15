@@ -1,0 +1,184 @@
+[
+  {
+    "move_id": 101,
+    "command": "1,2",
+    "name": "원투",
+    "tracks_cw": true,
+    "tracks_ccw": false,
+    "weak_to_cw": false,
+    "weak_to_ccw": true,
+    "execution_difficulty": 1
+  },
+  {
+    "move_id": 102,
+    "command": "df+1",
+    "name": "왼어퍼",
+    "tracks_cw": false,
+    "tracks_ccw": false,
+    "weak_to_cw": true,
+    "weak_to_ccw": true,
+    "execution_difficulty": 1
+  },
+  {
+    "move_id": 103,
+    "command": "b+1+4",
+    "name": "좌장",
+    "tracks_cw": true,
+    "tracks_ccw": false,
+    "weak_to_cw": false,
+    "weak_to_ccw": true,
+    "execution_difficulty": 1
+  },
+  {
+    "move_id": 104,
+    "command": "df+3",
+    "name": "중단 호밍기",
+    "tracks_cw": true,
+    "tracks_ccw": true,
+    "weak_to_cw": false,
+    "weak_to_ccw": false,
+    "execution_difficulty": 1
+  },
+  {
+    "move_id": 105,
+    "command": "db+4",
+    "name": "하단 견제",
+    "tracks_cw": false,
+    "tracks_ccw": true,
+    "weak_to_cw": true,
+    "weak_to_ccw": false,
+    "execution_difficulty": 2
+  },
+  {
+    "move_id": 106,
+    "command": "df+2",
+    "name": "오른어퍼",
+    "tracks_cw": false,
+    "tracks_ccw": false,
+    "weak_to_cw": true,
+    "weak_to_ccw": true,
+    "execution_difficulty": 1
+  },
+  {
+    "move_id": 107,
+    "command": "uf+4",
+    "name": "컷킥",
+    "tracks_cw": false,
+    "tracks_ccw": false,
+    "weak_to_cw": true,
+    "weak_to_ccw": true,
+    "execution_difficulty": 1
+  },
+  {
+    "move_id": 108,
+    "command": "f+4",
+    "name": "무릎",
+    "tracks_cw": false,
+    "tracks_ccw": true,
+    "weak_to_cw": true,
+    "weak_to_ccw": false,
+    "execution_difficulty": 2
+  },
+  {
+    "move_id": 109,
+    "command": "b+1,4",
+    "name": "파황권",
+    "tracks_cw": true,
+    "tracks_ccw": false,
+    "weak_to_cw": false,
+    "weak_to_ccw": true,
+    "execution_difficulty": 2
+  },
+  {
+    "move_id": 110,
+    "command": "ff+2",
+    "name": "질풍권",
+    "tracks_cw": false,
+    "tracks_ccw": true,
+    "weak_to_cw": true,
+    "weak_to_ccw": false,
+    "execution_difficulty": 2
+  },
+  {
+    "move_id": 111,
+    "command": "qcf+1",
+    "name": "파산고",
+    "tracks_cw": true,
+    "tracks_ccw": false,
+    "weak_to_cw": false,
+    "weak_to_ccw": true,
+    "execution_difficulty": 3
+  },
+  {
+    "move_id": 112,
+    "command": "f+1+2",
+    "name": "숄더 (철산고)",
+    "tracks_cw": false,
+    "tracks_ccw": false,
+    "weak_to_cw": true,
+    "weak_to_ccw": true,
+    "execution_difficulty": 1
+  },
+  {
+    "move_id": 113,
+    "command": "ws+4,1+2",
+    "name": "기상 4,1+2",
+    "tracks_cw": false,
+    "tracks_ccw": true,
+    "weak_to_cw": true,
+    "weak_to_ccw": false,
+    "execution_difficulty": 2
+  },
+  {
+    "move_id": 114,
+    "command": "ws+2",
+    "name": "기상 어퍼",
+    "tracks_cw": false,
+    "tracks_ccw": false,
+    "weak_to_cw": true,
+    "weak_to_ccw": true,
+    "execution_difficulty": 2
+  },
+  {
+    "move_id": 115,
+    "command": "1+2",
+    "name": "쌍장 (파워 크러시)",
+    "tracks_cw": true,
+    "tracks_ccw": false,
+    "weak_to_cw": false,
+    "weak_to_ccw": true,
+    "execution_difficulty": 1
+  },
+  {
+    "move_id": 116,
+    "command": "b+1+3",
+    "name": "반격기",
+    "default_hit_level": "high",
+    "tracks_cw": false,
+    "tracks_ccw": false,
+    "weak_to_cw": true,
+    "weak_to_ccw": true,
+    "execution_difficulty": 4
+  },
+  {
+    "move_id": 117,
+    "command": "db+3",
+    "name": "뒷발 올려차기",
+    "tracks_cw": false,
+    "tracks_ccw": false,
+    "weak_to_cw": true,
+    "weak_to_ccw": true,
+    "execution_difficulty": 4
+  },
+  {
+    "move_id": 118,
+    "command": "iws+2",
+    "source_command": "ws+2",
+    "name": "즉발 기상어퍼",
+    "tracks_cw": false,
+    "tracks_ccw": true,
+    "weak_to_cw": true,
+    "weak_to_ccw": false,
+    "execution_difficulty": 5
+  }
+]

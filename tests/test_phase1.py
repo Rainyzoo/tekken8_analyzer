@@ -32,6 +32,7 @@ from parser.move_classifier import (
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 LEO_MOVES_PATH = PROJECT_ROOT / "data" / "leo_moves.json"
+LEO_MOVES_META_PATH = PROJECT_ROOT / "data" / "leo_moves_meta.json"
 
 
 @pytest.fixture(scope="module")
@@ -265,6 +266,7 @@ def test_leo_moves_json_completeness_and_schema() -> None:
         "weak_to_cw": bool,
         "weak_to_ccw": bool,
         "execution_difficulty": int,
+        "notes": str,
     }
 
     seen_ids: set[int] = set()
@@ -302,8 +304,15 @@ def test_leo_moves_json_completeness_and_schema() -> None:
     assert expected_commands.issubset(commands)
 
     by_command = {m["command"]: m for m in moves}
-    assert by_command["b+1+4"]["on_hit"] == 4
+    assert by_command["b+1+4"]["on_block"] == -12
+    assert by_command["b+1+4"]["on_hit"] == 3
     assert by_command["b+1+4"]["on_ch"] == 14
+
+    assert LEO_MOVES_META_PATH.exists()
+    meta = json.loads(LEO_MOVES_META_PATH.read_text(encoding="utf-8"))
+    assert meta["source_url"]
+    assert meta["patch_version"]
+    assert meta["fetched_at"]
 
 
 def test_classify_move_all_seven_buckets(leo_moves: list[dict]) -> None:
@@ -312,7 +321,7 @@ def test_classify_move_all_seven_buckets(leo_moves: list[dict]) -> None:
     assert classify_move(by_command["1,2"]) == "fast_poke"
     assert classify_move(by_command["ws+4,1+2"]) == "fast_poke"
     assert classify_move(by_command["df+3"]) == "homing"
-    assert classify_move(by_command["f+1+2"]) == "evasive_armor"
+    assert classify_move(by_command["1+2"]) == "evasive_armor"
     assert classify_move(by_command["b+1+3"]) == "evasive_armor"
     assert classify_move(by_command["b+1+4"]) == "low_poke"
     assert classify_move(by_command["db+4"]) == "low_poke"
@@ -321,10 +330,10 @@ def test_classify_move_all_seven_buckets(leo_moves: list[dict]) -> None:
     assert classify_move(by_command["df+2"]) == "mid_poke"
     assert classify_move(by_command["uf+4"]) == "mid_poke"
     assert classify_move(by_command["ff+2"]) == "mid_poke"
+    assert classify_move(by_command["ws+2"]) == "mid_poke"
     assert classify_move(by_command["f+4"]) == "heavy_mixup"
     assert classify_move(by_command["b+1,4"]) == "heavy_mixup"
-    assert classify_move(by_command["ws+2"]) == "heavy_mixup"
-    assert classify_move(by_command["1+2"]) == "heavy_mixup"
+    assert classify_move(by_command["f+1+2"]) == "heavy_mixup"
     assert classify_move(by_command["db+3"]) == "other"
 
     # Precedence check: homing + low should classify as 'homing'
@@ -356,8 +365,9 @@ def test_filter_practical_moves(leo_moves: list[dict]) -> None:
 def test_recommend_step_counter_cw_and_ccw(leo_moves: list[dict]) -> None:
     cw_counters = recommend_step_counter(leo_moves, "cw", max_startup=18)
     cw_commands = [m["command"] for m in cw_counters]
-    assert cw_commands == ["1,2", "df+3", "1+2", "b+1,4", "qcf+1"]
+    assert cw_commands == ["1,2", "df+3", "b+1,4", "qcf+1"]
     assert "b+1+4" not in cw_commands  # 19F > 18F
+    assert "1+2" not in cw_commands  # 22F > 18F
     assert [m["startup"] for m in cw_counters] == sorted(
         m["startup"] for m in cw_counters
     )
@@ -520,13 +530,13 @@ def test_audit_reasoning_unjustified_risk_autopilot_and_valid_read(
             "outcome": "punished",
             "opp_last_block_adv": None,
         },
-        # 1: -5 disadvantage using Power Crush f+1+2 (112) -> valid_read (evasive_armor)
+        # 1: -5 disadvantage using Power Crush 1+2 (115) -> valid_read (evasive_armor)
         {
             "turn_id": 2,
             "match_id": "m_audit",
             "frame_adv": -5,
             "distance": 1.6,
-            "p1_move_id": 112,
+            "p1_move_id": 115,
             "p1_action_type": "attack",
             "opp_step_dir": "none",
             "outcome": "hit",
