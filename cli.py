@@ -17,6 +17,14 @@ from analyzer.matchup_analyzer import (
     analyze_matchups,
     generate_matchup_report,
 )
+from analyzer.matchup_prep import (
+    build_matchup_prep,
+    fetch_opponent_moves,
+    parse_okizeme_moves,
+    parse_wavu_opponent_cargo,
+    render_matchup_prep_markdown,
+    resolve_character_names,
+)
 from analyzer.report_generator import (
     generate_match_report,
     generate_static_leo_cheatsheet,
@@ -829,6 +837,217 @@ def run_matchups(
     return generate_matchup_report(summary)
 
 
+def _parse_opponent_list(raw_opp: str | list[str] | None) -> list[str]:
+    if not raw_opp:
+        return []
+    tokens = raw_opp if isinstance(raw_opp, list) else raw_opp.split(",")
+    parsed: list[str] = []
+    seen: set[str] = set()
+    for tok in tokens:
+        cleaned = str(tok).strip().strip("\"'").strip()
+        if not cleaned:
+            continue
+        key = cleaned.lower()
+        if key not in seen:
+            seen.add(key)
+            parsed.append(cleaned)
+    return parsed
+
+
+def _build_demo_prep_moves(character: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    names = resolve_character_names(character)
+    prefix = names["wavu_prefix"]
+    slug = names["okizeme_slug"]
+
+    cargo_payload = {
+        "cargoquery": [
+            {
+                "title": {
+                    "id": f"{prefix}-uf+1",
+                    "input": "uf+1",
+                    "parent": "None",
+                    "name": "Demon's Wings",
+                    "target": "m",
+                    "startup": "i24~25",
+                    "block": "-13",
+                    "hit": "+20a",
+                    "ch": "",
+                    "crush": "pc7~23",
+                    "notes": "Balcony Break",
+                }
+            },
+            {
+                "title": {
+                    "id": f"{prefix}-b+1+2",
+                    "input": "b+1+2",
+                    "parent": "None",
+                    "name": "Iron Mountain",
+                    "target": "m",
+                    "startup": "i42",
+                    "block": "-11",
+                    "hit": "+20a",
+                    "ch": "",
+                    "crush": "ps5~25",
+                    "notes": "* Heat Engager\n* Balcony Break",
+                }
+            },
+            {
+                "title": {
+                    "id": f"{prefix}-f,F+1+2",
+                    "input": "f,F+1+2",
+                    "parent": "None",
+                    "name": "Raoh Thrust",
+                    "target": "m",
+                    "startup": "i13",
+                    "block": "-8",
+                    "hit": "+20a",
+                    "ch": "",
+                    "crush": "",
+                    "notes": "* Heat Engager\n* 4 chip damage on block",
+                }
+            },
+            {
+                "title": {
+                    "id": f"{prefix}-db+2",
+                    "input": "db+2",
+                    "parent": "None",
+                    "name": "Hell Sweep Palm",
+                    "target": "L",
+                    "startup": "i23",
+                    "block": "-18",
+                    "hit": "+5",
+                    "ch": "+26a",
+                    "crush": "cs8~",
+                    "notes": "Spike",
+                }
+            },
+            {
+                "title": {
+                    "id": f"{prefix}-f,F+2",
+                    "input": "f,F+2",
+                    "parent": "None",
+                    "name": "Demon God Fist",
+                    "target": "M",
+                    "startup": "i19~21",
+                    "block": "-16",
+                    "hit": "+35a",
+                    "ch": "",
+                    "crush": "",
+                    "notes": "Tornado",
+                }
+            },
+            {
+                "title": {
+                    "id": f"{prefix}-f,n,d,df${{justFrame}}2",
+                    "input": "f,n,d,df:2",
+                    "parent": "None",
+                    "name": "Electric Wind God Fist",
+                    "target": "h",
+                    "startup": "i11~12",
+                    "block": "+5",
+                    "hit": "+32a",
+                    "ch": "",
+                    "crush": "",
+                    "notes": "Chip damage on block",
+                }
+            },
+            {
+                "title": {
+                    "id": f"{prefix}-qcf+2",
+                    "input": "qcf+2",
+                    "parent": "None",
+                    "name": "Iron Hand",
+                    "target": "m",
+                    "startup": "i14~15",
+                    "block": "-17",
+                    "hit": "+25a",
+                    "ch": "",
+                    "crush": "",
+                    "notes": "* Heat Engager",
+                }
+            },
+        ]
+    }
+    oki_payload = [
+        {"command": "uf+1", "wavu_id": f"{prefix}-uf+1", "tags": "pc7~23 bbr"},
+        {"command": "b+1+2", "wavu_id": f"{prefix}-b+1+2", "tags": "he ps5~25"},
+        {"command": "f,F+1+2", "wavu_id": f"{prefix}-f,F+1+2", "tags": "he chp"},
+        {"command": "db+2", "wavu_id": f"{prefix}-db+2", "tags": "cs8~"},
+        {"command": "f,F+2", "wavu_id": f"{prefix}-f,F+2", "tags": "trn"},
+        {"command": "f,n,d,df:2", "wavu_id": f"{prefix}-f,n,d,df${{justFrame}}2", "tags": "chp"},
+    ]
+    oki_index = parse_okizeme_moves(oki_payload, slug)
+    return parse_wavu_opponent_cargo(cargo_payload, names, okizeme_index=oki_index)
+
+
+def run_prep(
+    opponents: str | list[str] | None = None,
+    limit: int = 8,
+    out_path: str | None = None,
+    from_weakest: bool = False,
+    fight_id: str | None = None,
+    char_filter: str | None = None,
+    min_games: int = 3,
+    top_n: int = 3,
+    db_path: str = DEFAULT_DB_PATH,
+    moves_path: str = str(DEFAULT_MOVES_PATH),
+    demo: bool = False,
+) -> str:
+    """Generate Okizeme.gg-linked visual-cue counter prep tables for one or more opponents."""
+    opp_list = _parse_opponent_list(opponents)
+
+    if not opp_list and from_weakest:
+        norm_id = normalize_fight_id(fight_id) if fight_id else None
+        if demo:
+            demo_id = norm_id or "DEMO12345678"
+            with closing(init_db(":memory:")) as conn:
+                for match in build_demo_online_matches(fight_id=demo_id):
+                    upsert_online_match(conn, match)
+                matches = get_online_matches(conn, fight_id=demo_id, p1_char=char_filter)
+        else:
+            with closing(init_db(db_path)) as conn:
+                matches = get_online_matches(conn, fight_id=norm_id, p1_char=char_filter)
+        summary = analyze_matchups(
+            matches,
+            char_filter=char_filter,
+            min_games=min_games,
+            top_n=top_n,
+        )
+        opp_list = [row["p2_char"] for row in summary.get("weakest_matchups", [])]
+
+    if not opp_list:
+        if demo:
+            opp_list = ["Heihachi"]
+        else:
+            raise ValueError(
+                "Specify --opp <CHAR[,CHAR...]> or --from-weakest with stored matchup records."
+            )
+
+    leo_moves = load_moves(moves_path)
+    rendered_sections: list[str] = []
+    for opp_name in opp_list:
+        if demo:
+            opp_moves, meta = _build_demo_prep_moves(opp_name)
+        else:
+            opp_moves, meta = fetch_opponent_moves(opp_name)
+        prep = build_matchup_prep(
+            opp_name,
+            opp_moves,
+            leo_moves,
+            limit=limit,
+            meta=meta,
+        )
+        rendered_sections.append(render_matchup_prep_markdown(prep))
+
+    report = "\n\n---\n\n".join(rendered_sections)
+    if out_path:
+        target = Path(out_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(report + "\n", encoding="utf-8")
+        return f"Saved matchup prep ({len(opp_list)} opponent(s): {', '.join(opp_list)}) to {target}"
+    return report
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="tekken8_analyzer",
@@ -925,6 +1144,69 @@ def main(argv: list[str] | None = None) -> int:
         help="Run with simulated Leo PS5 ranked dataset in memory",
     )
 
+    prep_parser = subparsers.add_parser(
+        "prep",
+        help="Generate Okizeme.gg-linked visual-cue counter cheatsheet for opponent characters",
+    )
+    prep_parser.add_argument(
+        "--opp",
+        default=None,
+        help="Opponent character name(s), comma-separated (e.g. Heihachi or Heihachi,Leroy,'Armor King',Jun)",
+    )
+    prep_parser.add_argument(
+        "--limit",
+        type=int,
+        default=8,
+        help="Max moves per category table (default: 8)",
+    )
+    prep_parser.add_argument(
+        "--out",
+        default=None,
+        help="Optional output Markdown file path",
+    )
+    prep_parser.add_argument(
+        "--from-weakest",
+        action="store_true",
+        help="Automatically pull weakest matchups from online_matches DB",
+    )
+    prep_parser.add_argument(
+        "--fight-id",
+        default=None,
+        help="Filter by Tekken 8 Fight ID when using --from-weakest",
+    )
+    prep_parser.add_argument(
+        "--char",
+        default="Leo",
+        help="Filter by player character when using --from-weakest (default: Leo)",
+    )
+    prep_parser.add_argument(
+        "--min-games",
+        type=int,
+        default=3,
+        help="Minimum games for --from-weakest (default: 3)",
+    )
+    prep_parser.add_argument(
+        "--top",
+        type=int,
+        default=3,
+        help="Target Top N weakest matchups for --from-weakest (default: 3)",
+    )
+    prep_parser.add_argument(
+        "--db",
+        default=DEFAULT_DB_PATH,
+        help=f"SQLite database path for --from-weakest (default: {DEFAULT_DB_PATH})",
+    )
+    prep_parser.add_argument(
+        "--moves-path",
+        default=str(DEFAULT_MOVES_PATH),
+        help="Path to leo_moves.json",
+    )
+    prep_parser.add_argument(
+        "--demo",
+        action="store_true",
+        help="Use offline simulated opponent fixture without network requests",
+    )
+
     args = parser.parse_args(argv)
     if args.command == "cheatsheet":
         print(
@@ -951,6 +1233,22 @@ def main(argv: list[str] | None = None) -> int:
                 top_n=args.top,
                 recent_n=args.recent,
                 db_path=args.db,
+                demo=args.demo,
+            )
+        )
+    elif args.command == "prep":
+        print(
+            run_prep(
+                opponents=args.opp,
+                limit=args.limit,
+                out_path=args.out,
+                from_weakest=args.from_weakest,
+                fight_id=args.fight_id,
+                char_filter=args.char,
+                min_games=args.min_games,
+                top_n=args.top,
+                db_path=args.db,
+                moves_path=args.moves_path,
                 demo=args.demo,
             )
         )

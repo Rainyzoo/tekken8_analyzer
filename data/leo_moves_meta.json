@@ -4,6 +4,6 @@
   "api_url": "https://wavu.wiki/w/api.php?action=cargoquery&tables=Move&fields=id%2Cinput%2Cparent%2Cname%2Ctarget%2Cstartup%2Creach%2Cblock%2Chit%2Cch%2Ccrush%2CtracksLeft%2CtracksRight%2Cnotes&where=id+LIKE+%27Leo-%25%27&limit=500&format=json",
   "patch_version": "3.03.01",
   "source_last_modified": "2026-10-14T19:36:52Z",
-  "fetched_at": "2026-12-16T07:05:52+00:00",
+  "fetched_at": "2026-12-16T08:31:10+00:00",
   "move_count": 23
 }

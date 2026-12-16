@@ -121,7 +121,7 @@ def parse_first_int(text: str | None) -> int | None:
 def parse_wavu_tracking(
     tracks_left: str | None, tracks_right: str | None
 ) -> tuple[bool | None, bool | None]:
-    """Parse Wavu Wiki tracksLeft (CCW) / tracksRight (CW) into (tracks_cw, tracks_ccw)."""
+    """Parse Wavu Wiki tracksLeft (SSR/CW) / tracksRight (SSL/CCW) into (tracks_cw, tracks_ccw)."""
     def _eval_side(raw: str | None) -> bool | None:
         cleaned = clean_frame_raw(raw)
         if not cleaned:
@@ -133,8 +133,8 @@ def parse_wavu_tracking(
             return None
         return val >= WAVU_TRACKING_THRESHOLD
 
-    tracks_ccw = _eval_side(tracks_left)
-    tracks_cw = _eval_side(tracks_right)
+    tracks_cw = _eval_side(tracks_left)
+    tracks_ccw = _eval_side(tracks_right)
     return tracks_cw, tracks_ccw
 
 

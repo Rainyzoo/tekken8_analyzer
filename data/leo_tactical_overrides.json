@@ -6,9 +6,9 @@
     "stance": "standing",
     "can_punish": true,
     "max_reach": 1.9,
-    "tracks_cw": true,
+    "tracks_cw": false,
     "tracks_ccw": false,
-    "weak_to_cw": false,
+    "weak_to_cw": true,
     "weak_to_ccw": true,
     "execution_difficulty": 1
   },
@@ -67,7 +67,7 @@
     "name": "오른어퍼",
     "stance": "standing",
     "can_punish": true,
-    "max_reach": 2.15,
+    "max_reach": 2.5,
     "tracks_cw": false,
     "tracks_ccw": false,
     "weak_to_cw": true,
@@ -95,9 +95,9 @@
     "stance": "standing",
     "can_punish": false,
     "tracks_cw": false,
-    "tracks_ccw": true,
+    "tracks_ccw": false,
     "weak_to_cw": true,
-    "weak_to_ccw": false,
+    "weak_to_ccw": true,
     "execution_difficulty": 2
   },
   {
@@ -220,9 +220,9 @@
     "stance": "ws",
     "can_punish": false,
     "tracks_cw": false,
-    "tracks_ccw": true,
+    "tracks_ccw": false,
     "weak_to_cw": true,
-    "weak_to_ccw": false,
+    "weak_to_ccw": true,
     "execution_difficulty": 5
   },
   {

@@ -394,7 +394,7 @@ def test_filter_practical_moves(leo_moves: list[dict]) -> None:
 def test_recommend_step_counter_cw_and_ccw(leo_moves: list[dict]) -> None:
     cw_counters = recommend_step_counter(leo_moves, "cw", max_startup=18)
     cw_commands = [m["command"] for m in cw_counters]
-    assert cw_commands == ["1,2", "df+3", "b+1,4", "qcf+1"]
+    assert cw_commands == ["df+3", "b+1,4", "qcf+1"]
     assert "b+1+4" not in cw_commands  # 19F > 18F
     assert "1+2" not in cw_commands  # 22F > 18F
     assert [m["startup"] for m in cw_counters] == sorted(
@@ -403,7 +403,7 @@ def test_recommend_step_counter_cw_and_ccw(leo_moves: list[dict]) -> None:
 
     ccw_counters = recommend_step_counter(leo_moves, "CCW", max_startup=18)
     ccw_commands = [m["command"] for m in ccw_counters]
-    assert ccw_commands == ["ws+4,1+2", "ff+2", "iws+2", "df+3", "f+4"]
+    assert ccw_commands == ["ws+4,1+2", "ff+2", "df+3"]
     assert "db+4" not in ccw_commands  # 20F > 18F
 
     with pytest.raises(ValueError):
@@ -414,16 +414,16 @@ def test_recommend_defensive_step(leo_moves: list[dict]) -> None:
     by_command = {m["command"]: m for m in leo_moves}
 
     # Slight disadvantage (-2): step toward weak side
-    assert recommend_defensive_step(-2, by_command["f+4"]) == "sidestep_cw"
-    assert recommend_defensive_step(-2, by_command["1,2"]) == "sidestep_ccw"
+    assert recommend_defensive_step(-2, by_command["ff+2"]) == "sidestep_cw"
+    assert recommend_defensive_step(-2, by_command["b+1,4"]) == "sidestep_ccw"
     assert recommend_defensive_step(-3, by_command["df+1"]) == "sidestep_cw"
 
     # Moderate disadvantage (-4 to -5): step_guard when opponent move has weak side
-    assert recommend_defensive_step(-4, by_command["f+4"]) == "step_guard"
-    assert recommend_defensive_step(-5, by_command["1,2"]) == "step_guard"
+    assert recommend_defensive_step(-4, by_command["ff+2"]) == "step_guard"
+    assert recommend_defensive_step(-5, by_command["b+1,4"]) == "step_guard"
 
     # Heavy disadvantage (-6 or worse): guard_only
-    assert recommend_defensive_step(-6, by_command["f+4"]) == "guard_only"
+    assert recommend_defensive_step(-6, by_command["ff+2"]) == "guard_only"
     assert recommend_defensive_step(-9, by_command["df+1"]) == "guard_only"
 
     # Homing move: always guard_only even at -1

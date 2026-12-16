@@ -1,0 +1,986 @@
+"""Visual-cue opponent matchup prep builder with Okizeme.gg video and Wavu Wiki integration."""
+
+from __future__ import annotations
+
+import gzip
+import html
+import json
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+from scripts.sync_frame_data import clean_frame_raw, clean_notes, parse_first_int
+
+WAVU_API_URL = "https://wavu.wiki/w/api.php"
+OKIZEME_BASE_URL = "https://okizeme.gg"
+USER_AGENT = "tekken8-analyzer/1.0 (+https://github.com/Rainyzoo/tekken8_analyzer)"
+
+# Canonical display / Wavu / Okizeme slug aliases for common Tekken 8 character inputs
+CHARACTER_ALIASES: dict[str, dict[str, str]] = {
+    "armor king": {
+        "display": "Armor King",
+        "wavu_prefix": "Armor King",
+        "wavu_page": "Armor_King",
+        "okizeme_slug": "armor-king",
+    },
+    "armorking": {
+        "display": "Armor King",
+        "wavu_prefix": "Armor King",
+        "wavu_page": "Armor_King",
+        "okizeme_slug": "armor-king",
+    },
+    "devil jin": {
+        "display": "Devil Jin",
+        "wavu_prefix": "Devil Jin",
+        "wavu_page": "Devil_Jin",
+        "okizeme_slug": "devil-jin",
+    },
+    "deviljin": {
+        "display": "Devil Jin",
+        "wavu_prefix": "Devil Jin",
+        "wavu_page": "Devil_Jin",
+        "okizeme_slug": "devil-jin",
+    },
+    "jack 8": {
+        "display": "Jack-8",
+        "wavu_prefix": "Jack-8",
+        "wavu_page": "Jack-8",
+        "okizeme_slug": "jack-8",
+    },
+    "jack8": {
+        "display": "Jack-8",
+        "wavu_prefix": "Jack-8",
+        "wavu_page": "Jack-8",
+        "okizeme_slug": "jack-8",
+    },
+    "miary zo": {
+        "display": "Miary Zo",
+        "wavu_prefix": "Miary Zo",
+        "wavu_page": "Miary_Zo",
+        "okizeme_slug": "miary-zo",
+    },
+}
+
+HIT_LEVEL_KO_SHORT = {
+    "h": "상",
+    "m": "중",
+    "l": "하",
+    "sm": "특중",
+    "sl": "특하",
+    "t": "잡기",
+    "th": "잡기",
+}
+
+HIT_LEVEL_KO_SINGLE = {
+    "h": "상단",
+    "m": "중단",
+    "l": "하단",
+    "sm": "특중",
+    "sl": "특하",
+    "t": "잡기",
+    "th": "잡기",
+}
+
+
+def resolve_character_names(character: str) -> dict[str, str]:
+    """Resolve user character name into Wavu Cargo prefix, Wiki page, and Okizeme slug."""
+    raw = re.sub(r"\s+", " ", (character or "").strip())
+    if not raw:
+        raise ValueError("Opponent character name must not be empty")
+
+    key = raw.lower().replace("-", " ").replace("_", " ")
+    key = re.sub(r"\s+", " ", key).strip()
+    if key in CHARACTER_ALIASES:
+        return dict(CHARACTER_ALIASES[key])
+
+    words = [w.capitalize() if not w.isdigit() else w for w in key.split(" ")]
+    display = " ".join(words)
+    wavu_page = "_".join(words)
+    okizeme_slug = "-".join(w.lower() for w in words)
+    return {
+        "display": display,
+        "wavu_prefix": display,
+        "wavu_page": wavu_page,
+        "okizeme_slug": okizeme_slug,
+    }
+
+
+def _fetch_text(url: str, timeout: int = 15) -> str:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": USER_AGENT,
+            "Accept": "application/json,text/html,*/*",
+            "Accept-Encoding": "gzip",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read()
+        if resp.headers.get("Content-Encoding") == "gzip" or raw[:2] == b"\x1f\x8b":
+            raw = gzip.decompress(raw)
+        return raw.decode("utf-8", errors="replace")
+
+
+def normalize_prep_command(command: str | None) -> str:
+    """Normalize command notation across Wavu Wiki and Okizeme.gg for matching."""
+    text = html.unescape(str(command or ""))
+    text = text.replace("\u200b", "").strip()
+    if not text:
+        return ""
+
+    # Strip '<Char>-' prefix when passed a full Wavu ID
+    match = re.match(r"^([A-Za-z0-9_ .-]+?)-(.+)$", text)
+    if match and not any(ch in match.group(1) for ch in "+,"):
+        text = match.group(2)
+
+    text = re.sub(r"\$\{justframe\}", ":", text, flags=re.IGNORECASE)
+    text = text.lower().replace(" ", "")
+    text = text.replace("f,f,f", "fff").replace("f,f", "ff")
+    text = text.replace("ws+", "ws").replace("fc.", "fc")
+    return text
+
+
+def format_display_command(command: str | None) -> str:
+    """Format raw Wavu command cleanly for Markdown reports."""
+    text = html.unescape(str(command or "")).replace("\u200b", "").strip()
+    text = re.sub(r"\$\{justframe\}", ":", text, flags=re.IGNORECASE)
+    return text
+
+
+def encode_okizeme_command(command: str) -> str:
+    """Encode Okizeme move command using Okizeme.gg's route-safe character rules (also safe for Markdown)."""
+    # Okizeme keeps , + : - ~ . _ / * [ ] literal, while escaping spaces, parens, ?, #, etc.
+    return urllib.parse.quote(command, safe=",+:-~._/*[]")
+
+
+def build_okizeme_move_url(slug: str, okizeme_command: str) -> str:
+    """Build direct Okizeme.gg move detail & video player URL."""
+    return f"{OKIZEME_BASE_URL}/database/{slug}/{encode_okizeme_command(okizeme_command)}"
+
+
+def build_wavu_anchor_url(wavu_page: str, wavu_id: str) -> str:
+    """Build Wavu Wiki movelist anchor fallback URL."""
+    frag = urllib.parse.quote(wavu_id, safe=":-_.~+,")
+    return f"https://wavu.wiki/t/{wavu_page}_movelist#{frag}"
+
+
+def parse_okizeme_moves(raw_moves: list[dict[str, Any]], slug: str) -> dict[str, Any]:
+    """Build lookup indices from Okizeme.gg /api/<slug> JSON list."""
+    by_exact_wavu_id: dict[str, dict[str, Any]] = {}
+    by_exact_command: dict[str, dict[str, Any]] = {}
+    by_wavu_id: dict[str, dict[str, Any]] = {}
+    by_norm_command: dict[str, dict[str, Any]] = {}
+    by_norm_wavu_cmd: dict[str, dict[str, Any]] = {}
+    moves_list: list[dict[str, Any]] = []
+
+    for item in raw_moves:
+        if not isinstance(item, dict):
+            continue
+        cmd = str(item.get("command") or "").strip()
+        wavu_id = str(item.get("wavu_id") or "").strip()
+        if not cmd and not wavu_id:
+            continue
+
+        route_cmd = cmd or (wavu_id.split("-", 1)[1] if "-" in wavu_id else wavu_id)
+        tags_raw = str(item.get("tags") or "").strip()
+        tags = [tok.strip().lower() for tok in tags_raw.split() if tok.strip()]
+
+        entry = {
+            "command": cmd,
+            "wavu_id": wavu_id,
+            "tags": tags,
+            "video_url": build_okizeme_move_url(slug, route_cmd),
+        }
+        moves_list.append(entry)
+
+        if wavu_id:
+            by_exact_wavu_id.setdefault(wavu_id, entry)
+            by_wavu_id.setdefault(wavu_id.lower(), entry)
+            norm_wid = normalize_prep_command(wavu_id)
+            if norm_wid:
+                by_norm_wavu_cmd.setdefault(norm_wid, entry)
+        if cmd:
+            by_exact_command.setdefault(cmd, entry)
+            norm_cmd = normalize_prep_command(cmd)
+            if norm_cmd:
+                by_norm_command.setdefault(norm_cmd, entry)
+
+    return {
+        "available": True,
+        "error": None,
+        "slug": slug,
+        "character_url": f"{OKIZEME_BASE_URL}/database/{slug}",
+        "total_okizeme_moves": len(moves_list),
+        "by_exact_wavu_id": by_exact_wavu_id,
+        "by_exact_command": by_exact_command,
+        "by_wavu_id": by_wavu_id,
+        "by_norm_command": by_norm_command,
+        "by_norm_wavu_cmd": by_norm_wavu_cmd,
+    }
+
+
+def fetch_okizeme_videos(character: str, timeout: int = 15) -> dict[str, Any]:
+    """Fetch character move index & video links from Okizeme.gg JSON API with graceful fallback."""
+    names = resolve_character_names(character)
+    slug = names["okizeme_slug"]
+    character_url = f"{OKIZEME_BASE_URL}/database/{slug}"
+    api_url = f"{OKIZEME_BASE_URL}/api/{slug}"
+
+    try:
+        payload_text = _fetch_text(api_url, timeout=timeout)
+        raw_moves = json.loads(payload_text)
+        if not isinstance(raw_moves, list):
+            raise ValueError(f"Unexpected Okizeme API payload type: {type(raw_moves).__name__}")
+        return parse_okizeme_moves(raw_moves, slug)
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "available": False,
+            "error": f"{type(exc).__name__}: {exc}",
+            "slug": slug,
+            "character_url": character_url,
+            "total_okizeme_moves": 0,
+            "by_exact_wavu_id": {},
+            "by_exact_command": {},
+            "by_wavu_id": {},
+            "by_norm_command": {},
+            "by_norm_wavu_cmd": {},
+        }
+
+
+def fetch_okizeme_presigned_url(
+    slug: str, command: str, timeout: int = 10
+) -> str | None:
+    """Optionally resolve short-lived Okizeme CDN .mp4 presigned URL for a specific move."""
+    api_url = f"{OKIZEME_BASE_URL}/api/{slug}/{encode_okizeme_command(command)}"
+    try:
+        payload = json.loads(_fetch_text(api_url, timeout=timeout))
+        url = payload.get("presignedUrl")
+        return str(url) if url else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _tokenize_target(raw_target: str | None) -> list[str]:
+    text = html.unescape(str(raw_target or "")).strip()
+    if not text or text.lower() == "none":
+        return []
+    tokens: list[str] = []
+    for raw_tok in text.split(","):
+        tok = raw_tok.strip().lower()
+        if not tok:
+            continue
+        # Handle notation like "t(a)", "th(h)", "h(c)", "m!", "h!"
+        tok = re.sub(r"\([^)]*\)", "", tok).replace("!", "").strip()
+        if not tok:
+            continue
+        if tok in HIT_LEVEL_KO_SHORT:
+            tokens.append(tok)
+        elif tok.startswith("sl"):
+            tokens.append("sl")
+        elif tok.startswith("sm"):
+            tokens.append("sm")
+        elif tok.startswith("th") or tok.startswith("t"):
+            tokens.append("t")
+        elif tok.startswith("l"):
+            tokens.append("l")
+        elif tok.startswith("m"):
+            tokens.append("m")
+        elif tok.startswith("h"):
+            tokens.append("h")
+    return tokens
+
+
+def format_hit_levels_ko(raw_target: str | None) -> str:
+    """Convert Wavu target notation (e.g. 'h,m,m', 'l') to Korean strike labels ('상-중-중 (3타)')."""
+    tokens = _tokenize_target(raw_target)
+    if not tokens:
+        return "특수/기타"
+    if len(tokens) == 1:
+        label = HIT_LEVEL_KO_SINGLE.get(tokens[0], tokens[0])
+        return f"{label} (1타)"
+    parts = [HIT_LEVEL_KO_SHORT.get(tok, tok) for tok in tokens]
+    return f"{'-'.join(parts)} ({len(tokens)}타)"
+
+
+def _classify_single_hit_level(token: str | None) -> str:
+    if not token:
+        return ""
+    if token == "h":
+        return "high"
+    if token == "m":
+        return "mid"
+    if token == "l":
+        return "low"
+    if token == "sm":
+        return "special_mid"
+    if token == "sl":
+        return "special_low"
+    if token in ("t", "th"):
+        return "throw"
+    return ""
+
+
+def _parse_forces_defender_crouch(block_raw: str) -> bool:
+    cleaned = block_raw.strip().lower()
+    return bool(re.search(r"[+-]?\d+\s*c\b", cleaned))
+
+
+def _parse_opp_recovers_crouching(
+    crush_clean: str, notes: str, tags: list[str]
+) -> bool:
+    crush_l = crush_clean.lower()
+    notes_l = notes.lower()
+    # Unbounded cs<N>~ (no ending frame, e.g. cs8~ or cs1~) stays crouching through recovery
+    if re.search(r"\bcs\d+~(?=$|\s|;)", crush_l):
+        return True
+    if any(re.fullmatch(r"cs\d+~", t) for t in tags):
+        return True
+    return ("enter fc" in notes_l) or ("recovers crouching" in notes_l)
+
+
+def extract_visual_cues(move: dict[str, Any]) -> list[str]:
+    """Extract concise Korean visual-cue tags from move notes, crush, and Okizeme tags."""
+    cues: list[str] = []
+    notes = str(move.get("notes") or "")
+    notes_l = notes.lower()
+    note_items = [part.strip().lower() for part in notes.split(";") if part.strip()]
+    crush_l = str(move.get("crush") or "").lower()
+    tags = [str(t).lower() for t in (move.get("okizeme_tags") or [])]
+
+    def _add(tag: str) -> None:
+        if tag not in cues:
+            cues.append(tag)
+
+    is_heat_engager = ("heat engager" in notes_l) or ("he" in tags)
+    is_heat_burst = ("heat burst" in notes_l) or ("hb" in tags)
+    is_heat_smash = ("heat smash" in notes_l) or ("hs" in tags)
+    is_power_crush = (
+        bool(re.search(r"\bpc\d", crush_l))
+        or any(t.startswith("pc") for t in tags)
+        or any(item.startswith("power crush") for item in note_items)
+    )
+    is_rage_art = ("rage art" in notes_l) or str(move.get("command") or "").lower().startswith("r.")
+    is_homing = ("hom" in tags) or any(item.startswith("homing") for item in note_items)
+    is_tornado = ("tornado" in notes_l) or ("trn" in tags)
+    is_guard_break = ("guard break" in notes_l) or ("gb" in tags)
+    has_stance = any(
+        item.startswith(("enter ", "transition")) or "stance" in item
+        for item in note_items
+    )
+
+    if is_rage_art:
+        _add("레이지 아츠(연출)")
+    if is_heat_engager:
+        _add("히트 발동(붉은 돌진)")
+    if is_heat_burst:
+        _add("히트 버스트(백열 충격)")
+    if is_heat_smash:
+        _add("히트 스매시(연타/강압박)")
+    if is_power_crush and not is_rage_art:
+        _add("아머기(하얀 갑옷)")
+    if is_homing:
+        _add("호밍(파란 궤적)")
+    if is_tornado:
+        _add("토네이도")
+    if is_guard_break:
+        _add("가드 브레이크(가불 압박)")
+    if has_stance:
+        _add("자세 이행")
+    if move.get("forces_defender_crouch"):
+        _add("가드 시 강제 앉음")
+    if move.get("opp_recovers_crouching"):
+        _add("상대 앉아 회복")
+    if str(move.get("block_raw") or "").strip().lower().endswith("g"):
+        _add("가드 가능(+g)")
+
+    return cues
+
+
+def parse_wavu_opponent_cargo(
+    payload: dict[str, Any],
+    character_names: dict[str, str],
+    okizeme_index: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Parse Wavu Wiki Cargo Move rows for any opponent and merge Okizeme.gg video URLs."""
+    raw_rows = [
+        item["title"]
+        for item in payload.get("cargoquery", [])
+        if isinstance(item, dict) and "title" in item
+    ]
+    by_id: dict[str, dict[str, Any]] = {
+        str(r["id"]): r for r in raw_rows if r.get("id") and str(r["id"]) != "None"
+    }
+
+    wavu_prefix = character_names["wavu_prefix"]
+    wavu_page = character_names["wavu_page"]
+    oki = okizeme_index or {
+        "available": False,
+        "error": None,
+        "character_url": f"{OKIZEME_BASE_URL}/database/{character_names['okizeme_slug']}",
+        "by_exact_wavu_id": {},
+        "by_exact_command": {},
+        "by_wavu_id": {},
+        "by_norm_command": {},
+        "by_norm_wavu_cmd": {},
+    }
+
+    parsed_moves: list[dict[str, Any]] = []
+    matched_count = 0
+
+    for row in raw_rows:
+        wavu_id = str(row.get("id") or "").strip()
+        if not wavu_id or wavu_id == "None":
+            continue
+
+        # Reconstruct parent -> child chain for complete multi-hit target and 1st-hit startup
+        chain: list[dict[str, Any]] = []
+        visited: set[str] = set()
+        curr: dict[str, Any] | None = row
+        while curr is not None:
+            cid = str(curr.get("id") or "").strip()
+            if cid in visited:
+                break
+            if cid:
+                visited.add(cid)
+            chain.append(curr)
+            pid = str(curr.get("parent") or "").strip()
+            curr = by_id.get(pid) if pid and pid != "None" else None
+        chain.reverse()
+
+        root_startup_raw = ""
+        target_parts: list[str] = []
+        for node in chain:
+            su = str(node.get("startup") or "").strip()
+            if su and su != "None" and not root_startup_raw:
+                root_startup_raw = su
+            tgt = str(node.get("target") or "").strip().strip(",")
+            if tgt and tgt != "None":
+                target_parts.append(tgt)
+
+        full_target = ",".join(target_parts)
+        target_tokens = _tokenize_target(full_target)
+
+        if wavu_id.lower().startswith(wavu_prefix.lower() + "-"):
+            raw_cmd = wavu_id[len(wavu_prefix) + 1 :]
+        elif "-" in wavu_id:
+            raw_cmd = wavu_id.split("-", 1)[1]
+        else:
+            raw_cmd = str(row.get("input") or wavu_id).strip()
+
+        display_cmd = format_display_command(raw_cmd)
+        norm_cmd = normalize_prep_command(raw_cmd)
+
+        parent_id = str(row.get("parent") or "").strip()
+        parent_cmd: str | None = None
+        if parent_id and parent_id != "None":
+            parent_cmd = (
+                format_display_command(parent_id.split("-", 1)[1])
+                if "-" in parent_id
+                else format_display_command(parent_id)
+            )
+
+        raw_name = html.unescape(str(row.get("name") or "")).strip()
+        name = "" if raw_name.lower() == "none" else raw_name
+
+        startup_clean = clean_frame_raw(root_startup_raw)
+        startup = parse_first_int(startup_clean)
+        block_raw = clean_frame_raw(row.get("block"))
+        on_block = parse_first_int(block_raw)
+        hit_raw = clean_frame_raw(row.get("hit"))
+        ch_raw = clean_frame_raw(row.get("ch"))
+        crush = clean_notes(row.get("crush"))
+        notes = clean_notes(row.get("notes"))
+
+        oki_match = (
+            oki.get("by_exact_wavu_id", {}).get(wavu_id)
+            or oki.get("by_exact_command", {}).get(raw_cmd)
+            or oki.get("by_exact_command", {}).get(display_cmd)
+            or oki["by_wavu_id"].get(wavu_id.lower())
+            or oki["by_norm_command"].get(norm_cmd)
+            or oki["by_norm_wavu_cmd"].get(norm_cmd)
+        )
+        fallback_wavu_url = build_wavu_anchor_url(wavu_page, wavu_id)
+        fallback_oki_url = str(oki["character_url"])
+
+        if oki_match is not None:
+            matched_count += 1
+            video_url = str(oki_match["video_url"])
+            video_source = "okizeme"
+            okizeme_command = str(oki_match["command"])
+            okizeme_tags = list(oki_match.get("tags") or [])
+        else:
+            video_url = fallback_wavu_url
+            video_source = "fallback"
+            okizeme_command = None
+            okizeme_tags = []
+
+        notes_l = notes.lower()
+        note_items = [p.strip().lower() for p in notes.split(";") if p.strip()]
+        crush_l = crush.lower()
+
+        is_heat_engager = ("heat engager" in notes_l) or ("he" in okizeme_tags)
+        is_heat_burst = ("heat burst" in notes_l) or ("hb" in okizeme_tags)
+        is_heat_smash = ("heat smash" in notes_l) or ("hs" in okizeme_tags)
+        is_power_crush = (
+            bool(re.search(r"\bpc\d", crush_l))
+            or any(t.startswith("pc") for t in okizeme_tags)
+            or any(item.startswith("power crush") for item in note_items)
+        )
+        is_rage_art = ("rage art" in notes_l) or display_cmd.lower().startswith("r.")
+        is_homing = ("hom" in okizeme_tags) or any(
+            item.startswith("homing") for item in note_items
+        )
+        is_tornado = ("tornado" in notes_l) or ("trn" in okizeme_tags)
+        is_guard_break = ("guard break" in notes_l) or ("gb" in okizeme_tags)
+        has_stance_transition = any(
+            item.startswith(("enter ", "transition")) or "stance" in item
+            for item in note_items
+        )
+
+        forces_defender_crouch = _parse_forces_defender_crouch(block_raw)
+        opp_recovers_crouching = _parse_opp_recovers_crouching(
+            crush, notes, okizeme_tags
+        )
+
+        first_hit_level = _classify_single_hit_level(
+            target_tokens[0] if target_tokens else None
+        )
+        hit_level = _classify_single_hit_level(
+            target_tokens[-1] if target_tokens else None
+        )
+
+        move_entry: dict[str, Any] = {
+            "wavu_id": wavu_id,
+            "command": display_cmd,
+            "norm_command": norm_cmd,
+            "name": name,
+            "parent_command": parent_cmd,
+            "target_raw": full_target,
+            "hit_level": hit_level,
+            "first_hit_level": first_hit_level,
+            "hit_count": len(target_tokens),
+            "hit_levels_ko": format_hit_levels_ko(full_target),
+            "startup": startup,
+            "startup_raw": startup_clean,
+            "on_block": on_block,
+            "block_raw": block_raw,
+            "hit_raw": hit_raw,
+            "ch_raw": ch_raw,
+            "crush": crush,
+            "notes": notes,
+            "forces_defender_crouch": forces_defender_crouch,
+            "opp_recovers_crouching": opp_recovers_crouching,
+            "is_heat_engager": is_heat_engager,
+            "is_heat_burst": is_heat_burst,
+            "is_heat_smash": is_heat_smash,
+            "is_power_crush": is_power_crush,
+            "is_rage_art": is_rage_art,
+            "is_homing": is_homing,
+            "is_tornado": is_tornado,
+            "is_guard_break": is_guard_break,
+            "has_stance_transition": has_stance_transition,
+            "video_url": video_url,
+            "video_source": video_source,
+            "okizeme_command": okizeme_command,
+            "okizeme_tags": okizeme_tags,
+            "fallback_wavu_url": fallback_wavu_url,
+            "fallback_okizeme_char_url": fallback_oki_url,
+        }
+        move_entry["visual_cues"] = extract_visual_cues(move_entry)
+        parsed_moves.append(move_entry)
+
+    total = len(parsed_moves)
+    match_rate = round((matched_count / total) * 100.0, 1) if total else 0.0
+    meta = {
+        "opponent": character_names["display"],
+        "wavu_prefix": wavu_prefix,
+        "wavu_movelist_url": f"https://wavu.wiki/t/{wavu_page}_movelist",
+        "okizeme_character_url": str(oki["character_url"]),
+        "okizeme_available": bool(oki.get("available")),
+        "okizeme_error": oki.get("error"),
+        "total_moves": total,
+        "matched_count": matched_count,
+        "match_rate": match_rate,
+    }
+    return parsed_moves, meta
+
+
+def fetch_opponent_moves(
+    character: str, timeout: int = 15
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Fetch opponent move table from Wavu Wiki Cargo API and attach Okizeme.gg video links."""
+    names = resolve_character_names(character)
+    query = urllib.parse.urlencode(
+        {
+            "action": "cargoquery",
+            "tables": "Move",
+            "fields": "id,input,parent,name,target,startup,block,hit,ch,crush,notes",
+            "where": f"id LIKE '{names['wavu_prefix']}-%'",
+            "limit": "500",
+            "format": "json",
+        }
+    )
+    cargo_url = f"{WAVU_API_URL}?{query}"
+    cargo_payload = json.loads(_fetch_text(cargo_url, timeout=timeout))
+    if not cargo_payload.get("cargoquery"):
+        raise RuntimeError(
+            f"Wavu Wiki Cargo returned 0 moves for opponent {names['display']!r} ({cargo_url})"
+        )
+
+    oki_index = fetch_okizeme_videos(names["display"], timeout=timeout)
+    return parse_wavu_opponent_cargo(cargo_payload, names, okizeme_index=oki_index)
+
+
+def _recommend_leo_punishes(
+    minus_frames: int,
+    leo_moves: list[dict[str, Any]],
+    *,
+    guard_stance: str = "standing",
+    opp_recovers_crouching: bool = False,
+) -> list[dict[str, Any]]:
+    """Pick top Leo canonical punish options fitting window, stance, and crouch recovery."""
+    window = abs(int(minus_frames))
+    if window < 10:
+        return []
+
+    target_stance = "ws" if guard_stance == "crouching" else "standing"
+    candidates = [
+        m
+        for m in leo_moves
+        if m.get("can_punish") is True
+        and str(m.get("stance", "standing")).lower() == target_stance
+        and int(m.get("startup", 999)) <= window
+        and (
+            not (target_stance == "standing" and opp_recovers_crouching)
+            or str(m.get("first_hit_level") or m.get("hit_level") or "mid").lower()
+            != "high"
+        )
+    ]
+    # Prefer highest-startup (highest reward) canonical punishes first, keeping 2-3 clear picks
+    candidates.sort(
+        key=lambda m: (
+            -int(m.get("startup", 0)),
+            -int(m.get("on_hit", 0)),
+            int(m.get("move_id", 999)),
+        )
+    )
+
+    # Deduplicate same startup slot except distinct key roles (max 3 total)
+    picked: list[dict[str, Any]] = []
+    for m in candidates:
+        picked.append(m)
+        if len(picked) >= 3:
+            break
+    return picked
+
+
+def _format_punish_labels(punishes: list[dict[str, Any]]) -> str:
+    if not punishes:
+        return "-"
+    return ", ".join(f"`{m['command']}`({m['startup']}F)" for m in punishes)
+
+
+def _variant_penalty(command: str) -> int:
+    """Push Rage/Heat/OTG duplicate variants behind base neutral moves when tie-breaking."""
+    cmd_u = command.upper()
+    if cmd_u.startswith("OTG."):
+        return 3
+    if ".WAR." in cmd_u or ",WAR." in cmd_u or cmd_u.startswith("WAR."):
+        return 2
+    if cmd_u.startswith("R."):
+        return 2
+    if cmd_u.startswith("H."):
+        return 1
+    return 0
+
+
+def build_matchup_prep(
+    opponent: str,
+    opponent_moves: list[dict[str, Any]],
+    leo_moves: list[dict[str, Any]],
+    *,
+    limit: int = 8,
+    meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Classify opponent moves into 5 visual-cue categories and map Leo punishes."""
+    cap = max(1, int(limit))
+    display_name = (
+        str(meta["opponent"])
+        if meta and meta.get("opponent")
+        else resolve_character_names(opponent)["display"]
+    )
+
+    # 1) Power Crush (Armor — 하얀 갑옷 이펙트), excluding universal Heat Burst (2+3 / hb)
+    pc_candidates = [
+        m
+        for m in opponent_moves
+        if m.get("is_power_crush") and not m.get("is_heat_burst")
+    ]
+    pc_rows: list[dict[str, Any]] = []
+    for m in sorted(
+        pc_candidates,
+        key=lambda x: (
+            1 if x.get("is_rage_art") else 0,
+            0 if x.get("hit_level") == "high" else 1,
+            int(x.get("on_block") if x.get("on_block") is not None else 99),
+            _variant_penalty(x["command"]),
+            x["command"],
+        ),
+    )[:cap]:
+        blk = m.get("on_block")
+        hl = m.get("hit_level")
+        if m.get("is_rage_art"):
+            punishes = _recommend_leo_punishes(
+                blk if blk is not None else -15, leo_moves, guard_stance="standing"
+            )
+            advice = f"가드 후 공중 콤보 확정 ({_format_punish_labels(punishes)})"
+        elif hl == "high" or (m.get("first_hit_level") == "high" and m.get("hit_count", 1) == 1):
+            ws_launch = [m_l for m_l in leo_moves if m_l["command"] == "ws+2"]
+            advice = (
+                f"앉아 피하고 `{ws_launch[0]['command']}`(15F) 띄우기"
+                if ws_launch
+                else "앉아 피하고 기상 어퍼 띄우기"
+            )
+        elif blk is not None and blk <= -10:
+            punishes = _recommend_leo_punishes(
+                blk,
+                leo_moves,
+                guard_stance="standing",
+                opp_recovers_crouching=bool(m.get("opp_recovers_crouching")),
+            )
+            advice = f"가드 후 선자세 딜캐: {_format_punish_labels(punishes)}"
+        else:
+            advice = "가드 안전 — 하단(`db+4`/`qcf+1`) 또는 잡기·횡신으로 파훼"
+        pc_rows.append({**m, "counter_action": advice})
+
+    # 2) Heat Engager (히트 발동기 — 히트 돌진 이펙트)
+    he_candidates = [m for m in opponent_moves if m.get("is_heat_engager")]
+    he_rows: list[dict[str, Any]] = []
+    for m in sorted(
+        he_candidates,
+        key=lambda x: (
+            0
+            if (x.get("on_block") is not None and int(x["on_block"]) <= -10)
+            else 1,
+            int(x.get("on_block") if x.get("on_block") is not None else 99),
+            _variant_penalty(x["command"]),
+            x["command"],
+        ),
+    )[:cap]:
+        blk = m.get("on_block")
+        if blk is not None and blk <= -10:
+            punishes = _recommend_leo_punishes(
+                blk,
+                leo_moves,
+                guard_stance="crouching" if m.get("forces_defender_crouch") else "standing",
+                opp_recovers_crouching=bool(m.get("opp_recovers_crouching")),
+            )
+            advice = f"확정 딜캐: {_format_punish_labels(punishes)}"
+        elif blk is not None:
+            advice = f"안전 ({m.get('block_raw') or f'{blk:+d}'}, 딜캐 금지 — 가드 후 심리)"
+        else:
+            advice = "프레임 미정 — 판정 확인"
+        he_rows.append({**m, "counter_action": advice})
+
+    # 3) Lows (하단 — 앉아 막고 기상 딜캐, -11F 이하)
+    low_candidates = [
+        m
+        for m in opponent_moves
+        if m.get("hit_level") == "low"
+        and m.get("on_block") is not None
+        and int(m["on_block"]) <= -11
+    ]
+    low_rows: list[dict[str, Any]] = []
+    for m in sorted(
+        low_candidates,
+        key=lambda x: (
+            _variant_penalty(x["command"]),
+            int(x["on_block"]),
+            int(x.get("startup") if x.get("startup") is not None else 99),
+            x["command"],
+        ),
+    )[:cap]:
+        blk = int(m["on_block"])
+        punishes = _recommend_leo_punishes(blk, leo_moves, guard_stance="crouching")
+        advice = f"앉아 막고 기상 딜캐: {_format_punish_labels(punishes)}"
+        low_rows.append({**m, "counter_action": advice})
+
+    # 4) Standing Punishable (-10F or worse non-low, non-throw, non-PC, non-RA moves)
+    stand_candidates = [
+        m
+        for m in opponent_moves
+        if m.get("on_block") is not None
+        and int(m["on_block"]) <= -10
+        and m.get("hit_level") not in ("low", "throw", "special_low")
+        and not m.get("is_power_crush")
+        and not m.get("is_rage_art")
+    ]
+    stand_rows: list[dict[str, Any]] = []
+    for m in sorted(
+        stand_candidates,
+        key=lambda x: (
+            _variant_penalty(x["command"]),
+            int(x["on_block"]),
+            0 if x.get("is_heat_engager") else 1,
+            int(x.get("startup") if x.get("startup") is not None else 99),
+            x["command"],
+        ),
+    )[:cap]:
+        blk = int(m["on_block"])
+        if m.get("forces_defender_crouch"):
+            punishes = _recommend_leo_punishes(
+                blk, leo_moves, guard_stance="crouching"
+            )
+            advice = f"가드 시 강제 앉음 → 기상 딜캐: {_format_punish_labels(punishes)}"
+        else:
+            opp_crouch = bool(m.get("opp_recovers_crouching"))
+            punishes = _recommend_leo_punishes(
+                blk,
+                leo_moves,
+                guard_stance="standing",
+                opp_recovers_crouching=opp_crouch,
+            )
+            crouch_note = " (상대 앉아 회복·상단 제외)" if opp_crouch else ""
+            advice = f"선자세 확정 딜캐{crouch_note}: {_format_punish_labels(punishes)}"
+        stand_rows.append({**m, "counter_action": advice})
+
+    # 5) Plus on Block (+1 or higher non-throw, excluding universal Heat Burst 2+3)
+    plus_candidates = [
+        m
+        for m in opponent_moves
+        if m.get("on_block") is not None
+        and int(m["on_block"]) >= 1
+        and m.get("hit_level") != "throw"
+        and not m.get("is_heat_burst")
+    ]
+    plus_rows: list[dict[str, Any]] = []
+    for m in sorted(
+        plus_candidates,
+        key=lambda x: (
+            -int(x["on_block"]),
+            1 if _variant_penalty(x["command"]) > 0 else 0,
+            x["command"],
+        ),
+    )[:cap]:
+        blk = int(m["on_block"])
+        block_raw = str(m.get("block_raw") or f"+{blk}")
+        if block_raw.lower().endswith("g"):
+            advice = "가드 가능(+g) — 반격보다 가드 유지·횡신 대응"
+        elif m.get("hit_level") == "high" and m.get("hit_count", 1) == 1:
+            advice = f"단발 상단({block_raw}) — 발동/궤적 읽고 앉아 `ws+2` 역습 또는 가드"
+        elif blk >= 6:
+            advice = f"강이득({block_raw}) — 절대 개기기 금지, 가드 고정"
+        elif blk >= 4:
+            advice = f"중간 이득({block_raw}) — 기본 가드 유지 (카운터 주의)"
+        else:
+            advice = f"소이득({block_raw}) — 가드 우선 (기습 횡신·백대시 간보기)"
+        plus_rows.append({**m, "counter_action": advice})
+
+    stats = meta or {
+        "opponent": display_name,
+        "wavu_movelist_url": "",
+        "okizeme_character_url": f"{OKIZEME_BASE_URL}/database/{resolve_character_names(opponent)['okizeme_slug']}",
+        "okizeme_available": any(m.get("video_source") == "okizeme" for m in opponent_moves),
+        "okizeme_error": None,
+        "total_moves": len(opponent_moves),
+        "matched_count": sum(1 for m in opponent_moves if m.get("video_source") == "okizeme"),
+        "match_rate": round(
+            (sum(1 for m in opponent_moves if m.get("video_source") == "okizeme") / len(opponent_moves)) * 100.0,
+            1,
+        )
+        if opponent_moves
+        else 0.0,
+    }
+
+    return {
+        "opponent": display_name,
+        "limit": cap,
+        "video_match_stats": stats,
+        "categories": {
+            "power_crush": pc_rows,
+            "heat_engager": he_rows,
+            "lows": low_rows,
+            "standing_punishable": stand_rows,
+            "plus_on_block": plus_rows,
+        },
+    }
+
+
+def _video_cell(move: dict[str, Any]) -> str:
+    if move.get("video_source") == "okizeme":
+        return f"[영상 보기]({move['video_url']})"
+    wavu_url = move.get("fallback_wavu_url") or move.get("video_url") or ""
+    oki_char = move.get("fallback_okizeme_char_url") or ""
+    if wavu_url and oki_char:
+        return f"[Wavu]({wavu_url}) / [Okizeme]({oki_char})"
+    if wavu_url:
+        return f"[Wavu]({wavu_url})"
+    return f"[Okizeme]({oki_char})" if oki_char else "-"
+
+
+def render_matchup_prep_markdown(prep: dict[str, Any]) -> str:
+    """Render visual-cue matchup prep dictionary into clean Markdown tables with video links."""
+    stats = prep["video_match_stats"]
+    opp = prep["opponent"]
+    cats = prep["categories"]
+
+    oki_status = (
+        f"Okizeme.gg 영상 매칭 {stats['matched_count']}/{stats['total_moves']}개 ({stats['match_rate']:.1f}%)"
+        if stats.get("okizeme_available")
+        else f"Okizeme.gg 폴백 모드 ({stats.get('okizeme_error') or '오프라인'})"
+    )
+
+    links: list[str] = []
+    if stats.get("okizeme_character_url"):
+        links.append(f"[Okizeme DB]({stats['okizeme_character_url']})")
+    if stats.get("wavu_movelist_url"):
+        links.append(f"[Wavu Movelist]({stats['wavu_movelist_url']})")
+    links_str = " | ".join(links) if links else "-"
+
+    lines: list[str] = [
+        f"# 레오(Leo) vs {opp} 실전 파훼표 (시각 단서 · Okizeme 영상 연동)",
+        "",
+        f"- **출처 및 매칭:** {oki_status} | {links_str} | **카테고리당 최대:** {prep['limit']}개",
+        "",
+    ]
+
+    sections = [
+        ("power_crush", "## 1. 아머기 (파워 크러시 — 하얀 갑옷 이펙트)"),
+        ("heat_engager", "## 2. 히트 발동기 (Heat Engager — 붉은 히트 돌진)"),
+        ("lows", "## 3. 하단 기술 (앉아 막고 기상 딜캐)"),
+        ("standing_punishable", "## 4. 선자세 확정 딜캐 핵심 기술 (-10F 이하 중단·다단·띄우기)"),
+        ("plus_on_block", "## 5. 상대 가드 이득 (+) 주의 기술"),
+    ]
+
+    for key, heading in sections:
+        rows = cats.get(key, [])
+        lines.append(heading)
+        lines.append("")
+        if not rows:
+            lines.append("- 해당 조건에 해당하는 기술이 없습니다.")
+            lines.append("")
+            continue
+
+        lines.extend(
+            [
+                "| 커맨드 | 기술명 | 판정/타수 | 발동 | 가드 | 히트 | 시각 단서 | 레오 대응 | 영상 |",
+                "|---|---|---|---:|---:|---:|---|---|---|",
+            ]
+        )
+        for m in rows:
+            su_str = f"{m['startup']}F" if m.get("startup") is not None else (m.get("startup_raw") or "-")
+            blk_str = m.get("block_raw") or (
+                f"{m['on_block']:+d}" if m.get("on_block") is not None else "-"
+            )
+            hit_str = m.get("hit_raw") or "-"
+            cues_str = ", ".join(m.get("visual_cues") or []) or "-"
+            name_str = m.get("name") or "-"
+            lines.append(
+                f"| `{m['command']}` | {name_str} | {m['hit_levels_ko']} | "
+                f"{su_str} | {blk_str} | {hit_str} | {cues_str} | {m['counter_action']} | {_video_cell(m)} |"
+            )
+        lines.append("")
+
+    return "\n".join(lines).rstrip()

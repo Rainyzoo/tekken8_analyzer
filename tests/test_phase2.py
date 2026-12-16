@@ -258,7 +258,7 @@ def test_recommend_counter_adjustment_cw_ccw_mash_guard_and_balanced(
     assert cw_rec["dominant_rate"] == 80.0
     assert cw_rec["strategy"] == "anti_step_cw"
     cw_cmds = [m["command"] for m in cw_rec["recommended_moves"]]
-    assert cw_cmds == ["1,2", "df+3", "b+1,4", "qcf+1"]
+    assert cw_cmds == ["df+3", "b+1,4", "qcf+1"]
 
     # 2) CCW >= 50% (3/5 = 60%)
     ccw_events = [
@@ -269,7 +269,7 @@ def test_recommend_counter_adjustment_cw_ccw_mash_guard_and_balanced(
     assert ccw_rec["dominant_reaction"] == "step_ccw"
     assert ccw_rec["strategy"] == "anti_step_ccw"
     ccw_cmds = [m["command"] for m in ccw_rec["recommended_moves"]]
-    assert "df+3" in ccw_cmds and "ff+2" in ccw_cmds and "f+4" in ccw_cmds
+    assert "df+3" in ccw_cmds and "ff+2" in ccw_cmds and "ws+4,1+2" in ccw_cmds
 
     # 3) Mash >= 50% (3/5 = 60%)
     mash_events = [
