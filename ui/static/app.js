@@ -70,21 +70,44 @@
     return "badge-neutral";
   }
 
-  function sidestepBadgeMeta(source) {
+  function sidestepBadgeClass(source) {
     switch (source) {
       case "verified_user":
-        return { cls: "badge-ss-verified", label: "실측" };
+        return "badge-ss-verified";
       case "homing":
-        return { cls: "badge-ss-wavu", label: "호밍" };
       case "wavu_notes":
-        return { cls: "badge-ss-wavu", label: "Wavu 노트" };
       case "wavu_tracking":
-        return { cls: "badge-ss-wavu", label: "Wavu 수치" };
-      case "char_default":
-        return { cls: "badge-ss-default", label: "캐릭터 기본·미확인" };
+        return "badge-ss-wavu";
       default:
-        return { cls: "badge-ss-default", label: "미확인" };
+        return "badge-ss-default";
     }
+  }
+
+  function sidestepBadgeTooltip(move) {
+    const note = String(move?.evasion_note || "").trim();
+    const source = move?.sidestep_source || "";
+    let tip = "";
+    switch (source) {
+      case "verified_user":
+        tip = note
+          ? `내 실측 메모: ${note}`
+          : "연습 모드에서 직접 기록한 실측 데이터입니다.";
+        return tip;
+      case "homing":
+        tip = "Wavu Wiki 호밍 판정 기술입니다.";
+        break;
+      case "wavu_notes":
+      case "wavu_tracking":
+        tip = "Wavu Wiki 기술별 횡신/추적 데이터 기준입니다.";
+        break;
+      case "char_default":
+        tip = "Wavu에 이 기술의 횡신 데이터가 없어 캐릭터 기본 약점을 표시합니다. 연습 모드에서 확인 후 우측에서 직접 기록할 수 있습니다.";
+        break;
+      default:
+        tip = "기술별 및 캐릭터 기본 횡신 정보가 없습니다. 우측에서 직접 기록할 수 있습니다.";
+        break;
+    }
+    return note ? `${tip}\n메모: ${note}` : tip;
   }
 
   function applyLegendOpen(isOpen, persist = false) {
@@ -375,9 +398,10 @@
                     .join("")
                 : "";
 
-            const ssMeta = sidestepBadgeMeta(mv.sidestep_source);
+            const ssCls = sidestepBadgeClass(mv.sidestep_source);
+            const ssTip = sidestepBadgeTooltip(mv);
             const ssBadgeHtml = mv.sidestep_hint
-              ? `<div class="ss-badge-wrap"><span class="badge ${ssMeta.cls}" title="출처: ${escapeHtml(ssMeta.label)}">${escapeHtml(ssMeta.label)}: ${escapeHtml(mv.sidestep_hint)}</span></div>`
+              ? `<div class="ss-badge-wrap"><span class="badge ${ssCls}" title="${escapeHtml(ssTip)}">${escapeHtml(mv.sidestep_hint)}</span></div>`
               : "";
             const cueCellHtml = cuesHtml || ssBadgeHtml
               ? `<div class="cue-badges">${cuesHtml}</div>${ssBadgeHtml}`
@@ -480,11 +504,21 @@
     document.getElementById("detailBlockHint").textContent = move.block_hint || "프레임 설명 없음";
     document.getElementById("detailHitHint").textContent = move.hit_hint || "프레임 설명 없음";
 
-    const ssMeta = sidestepBadgeMeta(move.sidestep_source);
-    const ssBadge = document.getElementById("detailSidestepSourceBadge");
-    ssBadge.className = `badge ${ssMeta.cls}`;
-    ssBadge.textContent = ssMeta.label;
-    document.getElementById("detailSidestepText").textContent = move.sidestep_hint || "-";
+    const ssCls = sidestepBadgeClass(move.sidestep_source);
+    const ssBadge = document.getElementById("detailSidestepBadge");
+    ssBadge.className = `badge ${ssCls}`;
+    ssBadge.textContent = move.sidestep_hint || "-";
+    ssBadge.title = sidestepBadgeTooltip(move);
+
+    const ssNoteEl = document.getElementById("detailSidestepNote");
+    const evasionNote = String(move.evasion_note || "").trim();
+    if (evasionNote) {
+      ssNoteEl.textContent = `메모: ${evasionNote}`;
+      ssNoteEl.classList.remove("hidden");
+    } else {
+      ssNoteEl.textContent = "";
+      ssNoteEl.classList.add("hidden");
+    }
 
     const cuesEl = document.getElementById("detailCues");
     cuesEl.innerHTML =

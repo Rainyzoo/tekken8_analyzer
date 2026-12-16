@@ -118,8 +118,17 @@ EVASION_TAG_LABELS_KO: dict[str, str] = {
     "SWR": "시계 횡보(SWR)",
     "SSL": "반시계 횡신(SSL)",
     "SWL": "반시계 횡보(SWL)",
-    "BOTH_SS": "양쪽 횡신(SS)",
-    "TRACKS_BOTH": "양쪽 추적 (횡신/횡보 불가)",
+    "BOTH_SS": "양방향 횡신",
+    "TRACKS_BOTH": "양쪽 추적",
+}
+
+USER_EVASION_TAG_LABELS_KO: dict[str, str] = {
+    "SSR": "시계(SSR)",
+    "SWR": "시계 횡보(SWR)",
+    "SSL": "반시계(SSL)",
+    "SWL": "반시계 횡보(SWL)",
+    "BOTH_SS": "양방향 횡신",
+    "TRACKS_BOTH": "양쪽 추적",
 }
 
 HIT_LEVEL_KO_SHORT = {
@@ -251,24 +260,20 @@ def explain_frame_notation(raw_frame: str | int | None, *, is_block: bool = True
 
 
 def format_user_evasion_hint(tags: list[str], note: str = "") -> str:
-    """Format user-verified SQLite evasion tags and memo into a display hint."""
+    """Format user-verified SQLite evasion tags into a concise '<direction> · 내 실측' hint."""
     clean_tags = [str(t).strip().upper() for t in (tags or []) if str(t).strip()]
     clean_note = str(note or "").strip()
 
     if "TRACKS_BOTH" in clean_tags:
-        base = "실측: 양쪽 추적 (횡신/횡보 불가)"
-    elif clean_tags:
-        if clean_tags == ["BOTH_SS"]:
-            base = "실측: 양쪽 횡신(SS) 회피 가능"
-        else:
-            parts = [EVASION_TAG_LABELS_KO.get(t, t) for t in clean_tags]
-            base = f"실측: {'·'.join(parts)} 회피"
-    elif clean_note:
-        return f"실측: {clean_note}"
-    else:
-        return ""
-
-    return f"{base} ({clean_note})" if clean_note else base
+        return "양쪽 추적 · 내 실측"
+    if clean_tags == ["BOTH_SS"]:
+        return "양방향 횡신 · 내 실측"
+    if clean_tags:
+        parts = [USER_EVASION_TAG_LABELS_KO.get(t, t) for t in clean_tags]
+        return f"{'/'.join(parts)} · 내 실측"
+    if clean_note:
+        return "메모 기록 · 내 실측"
+    return ""
 
 
 def parse_sidestep_notes(notes: str | None) -> dict[str, Any] | None:
@@ -346,19 +351,11 @@ def parse_sidestep_notes(notes: str | None) -> dict[str, Any] | None:
                 tracked_ccw = True
 
     if weak_tokens:
-        labels = [EVASION_TAG_LABELS_KO.get(t, t) for t in weak_tokens]
-        hint = f"{'·'.join(labels)} 회피"
-        cautions: list[str] = []
-        if tracked_cw and not any(t in weak_tokens for t in ("SSR", "SWR")):
-            cautions.append("시계(SSR) 추적 주의")
-        if tracked_ccw and not any(t in weak_tokens for t in ("SSL", "SWL")):
-            cautions.append("반시계(SSL) 추적 주의")
-        elif tracked_cw and "SSR" not in weak_tokens and "SWR" in weak_tokens:
-            cautions.append("SSR 추적 주의")
-        elif tracked_ccw and "SSL" not in weak_tokens and "SWL" in weak_tokens:
-            cautions.append("SSL 추적 주의")
-        if cautions:
-            hint += f" ({', '.join(cautions)})"
+        if set(weak_tokens) == {"SSR", "SSL"}:
+            hint = "양방향 횡신 · Wavu"
+        else:
+            labels = [EVASION_TAG_LABELS_KO.get(t, t) for t in weak_tokens]
+            hint = f"{'/'.join(labels)} · Wavu"
         return {
             "sidestep_hint": hint,
             "sidestep_source": "wavu_notes",
@@ -369,7 +366,7 @@ def parse_sidestep_notes(notes: str | None) -> dict[str, Any] | None:
 
     if tracks_both:
         return {
-            "sidestep_hint": "횡신 주의 (양쪽 추적)",
+            "sidestep_hint": "양쪽 추적 · Wavu",
             "sidestep_source": "wavu_notes",
             "evasion_tags": ["TRACKS_BOTH"],
             "tracked_cw": True,
@@ -379,9 +376,9 @@ def parse_sidestep_notes(notes: str | None) -> dict[str, Any] | None:
     if tracked_cw or tracked_ccw:
         return {
             "sidestep_hint": (
-                "반시계 횡신(CCW/SSL) 회피 (Wavu 시계 추적 주의)"
+                "반시계 횡신(SSL) · Wavu"
                 if tracked_cw
-                else "시계 횡신(CW/SSR) 회피 (Wavu 반시계 추적 주의)"
+                else "시계 횡신(SSR) · Wavu"
             ),
             "sidestep_source": "wavu_notes",
             "evasion_tags": ["SSL"] if tracked_cw else ["SSR"],
@@ -393,10 +390,10 @@ def parse_sidestep_notes(notes: str | None) -> dict[str, Any] | None:
 
 
 def infer_sidestep_info(move: dict[str, Any], char_slug: str = "") -> dict[str, Any]:
-    """Infer sidestep/sidewalk recommendation and provenance using strict priority order."""
+    """Infer concise '<direction> · <source>' sidestep hint and provenance."""
     if move.get("is_homing"):
         return {
-            "sidestep_hint": "횡신/횡보 불가 (호밍기)",
+            "sidestep_hint": "횡 불가 · Wavu(호밍)",
             "sidestep_source": "homing",
             "evasion_tags": ["TRACKS_BOTH"],
             "evasion_note": "",
@@ -410,14 +407,14 @@ def infer_sidestep_info(move: dict[str, Any], char_slug: str = "") -> dict[str, 
         # If notes only stated one-side tracking, check if numeric Cargo tracking catches the opposite side too
         if note_info["evasion_tags"] == ["SSL"] and ccw_val is True:
             return {
-                "sidestep_hint": "횡신 주의 (양쪽 추적)",
+                "sidestep_hint": "양쪽 추적 · Wavu",
                 "sidestep_source": "wavu_notes",
                 "evasion_tags": ["TRACKS_BOTH"],
                 "evasion_note": "",
             }
         if note_info["evasion_tags"] == ["SSR"] and cw_val is True:
             return {
-                "sidestep_hint": "횡신 주의 (양쪽 추적)",
+                "sidestep_hint": "양쪽 추적 · Wavu",
                 "sidestep_source": "wavu_notes",
                 "evasion_tags": ["TRACKS_BOTH"],
                 "evasion_note": "",
@@ -432,42 +429,42 @@ def infer_sidestep_info(move: dict[str, Any], char_slug: str = "") -> dict[str, 
     if cw_val is not None or ccw_val is not None:
         if cw_val is True and ccw_val is True:
             return {
-                "sidestep_hint": "횡신 주의 (양쪽 추적)",
+                "sidestep_hint": "양쪽 추적 · Wavu",
                 "sidestep_source": "wavu_tracking",
                 "evasion_tags": ["TRACKS_BOTH"],
                 "evasion_note": "",
             }
         if cw_val is True:
             return {
-                "sidestep_hint": "반시계 횡신(CCW/SSL) 회피 (Wavu 시계 추적)",
+                "sidestep_hint": "반시계(SSL) · Wavu",
                 "sidestep_source": "wavu_tracking",
                 "evasion_tags": ["SSL"],
                 "evasion_note": "",
             }
         if ccw_val is True:
             return {
-                "sidestep_hint": "시계 횡신(CW/SSR) 회피 (Wavu 반시계 추적)",
+                "sidestep_hint": "시계(SSR) · Wavu",
                 "sidestep_source": "wavu_tracking",
                 "evasion_tags": ["SSR"],
                 "evasion_note": "",
             }
         if cw_val is False and ccw_val is False:
             return {
-                "sidestep_hint": "양쪽 횡신(SS) 회피 가능 (Wavu 선형 판정)",
+                "sidestep_hint": "양방향 횡신 · Wavu",
                 "sidestep_source": "wavu_tracking",
                 "evasion_tags": ["BOTH_SS"],
                 "evasion_note": "",
             }
         if cw_val is False:
             return {
-                "sidestep_hint": "시계 횡신(CW/SSR) 회피 가능 (Wavu 수치)",
+                "sidestep_hint": "시계(SSR) · Wavu",
                 "sidestep_source": "wavu_tracking",
                 "evasion_tags": ["SSR"],
                 "evasion_note": "",
             }
         if ccw_val is False:
             return {
-                "sidestep_hint": "반시계 횡신(CCW/SSL) 회피 가능 (Wavu 수치)",
+                "sidestep_hint": "반시계(SSL) · Wavu",
                 "sidestep_source": "wavu_tracking",
                 "evasion_tags": ["SSL"],
                 "evasion_note": "",
@@ -477,16 +474,16 @@ def infer_sidestep_info(move: dict[str, Any], char_slug: str = "") -> dict[str, 
     default_entry = CHAR_DEFAULT_SIDESTEP.get(slug)
     if default_entry is not None:
         dir_code, _full = default_entry
-        prefix = "시계 방향(CW/SSR)" if dir_code == "cw" else "반시계 방향(CCW/SSL)"
+        hint = "시계(SSR) · 미확인" if dir_code == "cw" else "반시계(SSL) · 미확인"
         return {
-            "sidestep_hint": f"{prefix} — 기술별 미확인 · 캐릭터 기본",
+            "sidestep_hint": hint,
             "sidestep_source": "char_default",
             "evasion_tags": [],
             "evasion_note": "",
         }
 
     return {
-        "sidestep_hint": "횡신 방향 미확인",
+        "sidestep_hint": "미확인",
         "sidestep_source": "unknown",
         "evasion_tags": [],
         "evasion_note": "",

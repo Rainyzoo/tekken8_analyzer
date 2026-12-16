@@ -199,7 +199,7 @@ def test_infer_sidestep_info_strict_priority_cascade() -> None:
         "heihachi",
     )
     assert homing["sidestep_source"] == "homing"
-    assert homing["sidestep_hint"] == "횡신/횡보 불가 (호밍기)"
+    assert homing["sidestep_hint"] == "횡 불가 · Wavu(호밍)"
     assert homing["evasion_tags"] == ["TRACKS_BOTH"]
 
     # 2) Wavu notes distinguishing SS vs SW beats tracksLeft/Right
@@ -208,7 +208,7 @@ def test_infer_sidestep_info_strict_priority_cascade() -> None:
         "heihachi",
     )
     assert swr["sidestep_source"] == "wavu_notes"
-    assert swr["sidestep_hint"] == "시계 횡보(SWR) 회피"
+    assert swr["sidestep_hint"] == "시계 횡보(SWR) · Wavu"
     assert swr["evasion_tags"] == ["SWR"]
 
     ssl = infer_sidestep_info(
@@ -216,8 +216,15 @@ def test_infer_sidestep_info_strict_priority_cascade() -> None:
         "armor-king",
     )
     assert ssl["sidestep_source"] == "wavu_notes"
-    assert ssl["sidestep_hint"] == "반시계 횡신(SSL) 회피"
+    assert ssl["sidestep_hint"] == "반시계 횡신(SSL) · Wavu"
     assert ssl["evasion_tags"] == ["SSL"]
+
+    both_ss_note = infer_sidestep_info(
+        {"is_homing": False, "notes": "Weak to SSR; Whiffs vs SSL"},
+        "heihachi",
+    )
+    assert both_ss_note["sidestep_source"] == "wavu_notes"
+    assert both_ss_note["sidestep_hint"] == "양방향 횡신 · Wavu"
 
     # 3) Wavu numeric tracksLeft (CW/SSR) / tracksRight (CCW/SSL)
     track_cw_only = infer_sidestep_info(
@@ -225,7 +232,7 @@ def test_infer_sidestep_info_strict_priority_cascade() -> None:
         "heihachi",
     )
     assert track_cw_only["sidestep_source"] == "wavu_tracking"
-    assert "반시계 횡신(CCW/SSL)" in track_cw_only["sidestep_hint"]
+    assert track_cw_only["sidestep_hint"] == "반시계(SSL) · Wavu"
     assert track_cw_only["evasion_tags"] == ["SSL"]
 
     track_ccw_only = infer_sidestep_info(
@@ -233,7 +240,7 @@ def test_infer_sidestep_info_strict_priority_cascade() -> None:
         "kazuya",
     )
     assert track_ccw_only["sidestep_source"] == "wavu_tracking"
-    assert "시계 횡신(CW/SSR)" in track_ccw_only["sidestep_hint"]
+    assert track_ccw_only["sidestep_hint"] == "시계(SSR) · Wavu"
     assert track_ccw_only["evasion_tags"] == ["SSR"]
 
     track_both = infer_sidestep_info(
@@ -241,8 +248,16 @@ def test_infer_sidestep_info_strict_priority_cascade() -> None:
         "heihachi",
     )
     assert track_both["sidestep_source"] == "wavu_tracking"
-    assert track_both["sidestep_hint"] == "횡신 주의 (양쪽 추적)"
+    assert track_both["sidestep_hint"] == "양쪽 추적 · Wavu"
     assert track_both["evasion_tags"] == ["TRACKS_BOTH"]
+
+    track_linear = infer_sidestep_info(
+        {"is_homing": False, "notes": "", "tracks_cw": False, "tracks_ccw": False},
+        "heihachi",
+    )
+    assert track_linear["sidestep_source"] == "wavu_tracking"
+    assert track_linear["sidestep_hint"] == "양방향 횡신 · Wavu"
+    assert track_linear["evasion_tags"] == ["BOTH_SS"]
 
     # 4) Character default fallback explicitly labeled as unverified
     char_def = infer_sidestep_info(
@@ -250,9 +265,15 @@ def test_infer_sidestep_info_strict_priority_cascade() -> None:
         "heihachi",
     )
     assert char_def["sidestep_source"] == "char_default"
-    assert "시계 방향(CW/SSR)" in char_def["sidestep_hint"]
-    assert "미확인" in char_def["sidestep_hint"]
+    assert char_def["sidestep_hint"] == "시계(SSR) · 미확인"
     assert char_def["evasion_tags"] == []
+
+    char_def_ccw = infer_sidestep_info(
+        {"is_homing": False, "notes": "", "tracks_cw": None, "tracks_ccw": None},
+        "kazuya",
+    )
+    assert char_def_ccw["sidestep_source"] == "char_default"
+    assert char_def_ccw["sidestep_hint"] == "반시계(SSL) · 미확인"
 
     # 5) Unknown character
     unk = infer_sidestep_info(
@@ -260,7 +281,7 @@ def test_infer_sidestep_info_strict_priority_cascade() -> None:
         "unknown-guest",
     )
     assert unk["sidestep_source"] == "unknown"
-    assert unk["sidestep_hint"] == "횡신 방향 미확인"
+    assert unk["sidestep_hint"] == "미확인"
 
 
 def test_parse_wavu_cargo_merges_tracking_notes_and_replaces_vague_advice() -> None:
@@ -309,21 +330,23 @@ def test_parse_wavu_cargo_merges_tracking_notes_and_replaces_vague_advice() -> N
     assert "시계 방향 (CW/SSR" in meta["default_sidestep"]
     by_id = {m["wavu_id"]: m for m in opp_moves}
     assert by_id["Heihachi-f,n,d,df+3"]["sidestep_source"] == "wavu_notes"
-    assert by_id["Heihachi-f,n,d,df+3"]["sidestep_hint"] == "시계 횡보(SWR) 회피"
+    assert by_id["Heihachi-f,n,d,df+3"]["sidestep_hint"] == "시계 횡보(SWR) · Wavu"
     assert "상대 +11F 유리" in by_id["Heihachi-f,n,d,df+3"]["block_hint"]
     assert "괄호 +10" in by_id["Heihachi-f,n,d,df+3"]["hit_hint"]
 
     assert by_id["Heihachi-df+1+2"]["tracks_cw"] is True
     assert by_id["Heihachi-df+1+2"]["tracks_ccw"] is False
     assert by_id["Heihachi-df+1+2"]["sidestep_source"] == "wavu_tracking"
-    assert "반시계 횡신(CCW/SSL)" in by_id["Heihachi-df+1+2"]["sidestep_hint"]
+    assert by_id["Heihachi-df+1+2"]["sidestep_hint"] == "반시계(SSL) · Wavu"
 
     prep = build_matchup_prep("Heihachi", opp_moves, load_moves(), limit=5, meta=meta)
     plus_advice = prep["categories"]["plus_on_block"][0]["counter_action"]
     pc_advice = prep["categories"]["power_crush"][0]["counter_action"]
-    assert "시계 횡보(SWR) 회피" in plus_advice
+    assert "시계 횡보(SWR) · Wavu" in plus_advice
     assert "횡신 대응" not in plus_advice
-    assert "반시계 횡신(CCW/SSL)" in pc_advice
+    assert "— —" not in plus_advice
+    assert "반시계(SSL) · Wavu" in pc_advice
+    assert "— —" not in pc_advice
 
 
 # ---------------------------------------------------------------------------
@@ -381,7 +404,7 @@ def test_api_evasion_tag_save_prep_overlay_cache_and_reset(tmp_path: Path) -> No
         db_path=str(db_path),
         fetch_opponent_fn=fake_fetch_opp,
     ) as (host, port, _):
-        # 1) HTML serves legend drawer (3 sections) and tagging editor controls
+        # 1) HTML serves legend drawer (3 sections) and single-badge sidestep editor controls
         st_html, _, raw_html = _raw_get(host, port, "/")
         assert st_html == 200
         html_text = raw_html.decode("utf-8")
@@ -392,6 +415,8 @@ def test_api_evasion_tag_save_prep_overlay_cache_and_reset(tmp_path: Path) -> No
             "1) 방향 · 버튼 · 자세",
             "2) 프레임 기호",
             "3) 횡신(SS) · 횡보(SW) 방향",
+            "detailSidestepBadge",
+            "detailSidestepNote",
             "evasionTagEditor",
             "SSR 시계횡신",
             "SWR 시계횡보",
@@ -402,6 +427,15 @@ def test_api_evasion_tag_save_prep_overlay_cache_and_reset(tmp_path: Path) -> No
             "resetEvasionTagBtn",
         ):
             assert token in html_text
+
+        st_js, _, raw_js = _raw_get(host, port, "/static/app.js")
+        assert st_js == 200
+        js_text = raw_js.decode("utf-8")
+        assert (
+            "Wavu에 이 기술의 횡신 데이터가 없어 캐릭터 기본 약점을 표시합니다. 연습 모드에서 확인 후 우측에서 직접 기록할 수 있습니다."
+            in js_text
+        )
+        assert "${ssMeta.label}:" not in js_text
 
         # 2) Initial GET /api/prep triggers 1 fetch and populates cache
         st1, prep1 = _get_json(host, port, "/api/prep?opp=Heihachi&limit=5")
@@ -429,6 +463,10 @@ def test_api_evasion_tag_save_prep_overlay_cache_and_reset(tmp_path: Path) -> No
         assert st_bad == 400
         assert err_bad["ok"] is False
 
+        # Verify format_user_evasion_hint separates memo cleanly
+        assert format_user_evasion_hint(["SSR", "SSL"]) == "시계(SSR)/반시계(SSL) · 내 실측"
+        assert format_user_evasion_hint(["TRACKS_BOTH"], "메모") == "양쪽 추적 · 내 실측"
+
         # 4) Valid save persists to SQLite and overrides cached /api/prep WITHOUT re-fetching upstream
         st_save, save_resp = _post_json(
             host,
@@ -445,7 +483,7 @@ def test_api_evasion_tag_save_prep_overlay_cache_and_reset(tmp_path: Path) -> No
         assert save_resp["ok"] is True
         assert save_resp["deleted"] is False
         assert save_resp["sidestep_source"] == "verified_user"
-        assert "시계 횡보(SWR)" in save_resp["sidestep_hint"]
+        assert save_resp["sidestep_hint"] == "시계 횡보(SWR) · 내 실측"
         assert format_user_evasion_hint(["SWR"], "SS는 걸림, SWR로 회피") == save_resp["sidestep_hint"]
 
         st2, prep2 = _get_json(host, port, "/api/prep?opp=Heihachi&limit=5")
@@ -456,7 +494,7 @@ def test_api_evasion_tag_save_prep_overlay_cache_and_reset(tmp_path: Path) -> No
         assert plus_row2["sidestep_source"] == "verified_user"
         assert plus_row2["evasion_tags"] == ["SWR"]
         assert plus_row2["evasion_note"] == "SS는 걸림, SWR로 회피"
-        assert "실측: 시계 횡보(SWR) 회피" in plus_row2["sidestep_hint"]
+        assert plus_row2["sidestep_hint"] == "시계 횡보(SWR) · 내 실측"
 
         # 5) Empty tags + note deletes DB row and reverts /api/prep back to auto-inference
         st_rst, rst_resp = _post_json(
