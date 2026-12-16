@@ -1,0 +1,939 @@
+"""Stdlib-only ThreadingHTTPServer backend for tekken8_analyzer local web GUI."""
+
+from __future__ import annotations
+
+from collections import Counter
+from contextlib import closing
+from dataclasses import dataclass, field
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import mimetypes
+from pathlib import Path
+import sys
+import threading
+import time
+from typing import Any, Callable
+import urllib.parse
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from analyzer.core_engine import (
+    audit_reasoning,
+    calculate_advantage_ev,
+    evaluate_punish_opportunities,
+)
+from analyzer.deathmatch_analyzer import (
+    analyze_adaptation,
+    recommend_counter_adjustment,
+)
+from analyzer.matchup_analyzer import analyze_matchups
+from analyzer.matchup_prep import (
+    build_matchup_prep,
+    build_okizeme_move_url,
+    fetch_okizeme_presigned_url,
+    fetch_opponent_moves,
+    resolve_character_names,
+)
+from analyzer.report_generator import (
+    BUCKET_LABELS_KO,
+    REACTION_LABELS_KO,
+    _extract_special_remarks,
+)
+from db.database import (
+    get_online_matches,
+    init_db,
+    insert_match,
+    insert_raw_frame,
+    insert_turn_event,
+    upsert_online_match,
+)
+from parser.move_classifier import (
+    DEFAULT_MOVES_PATH,
+    build_moves_map,
+    classify_move,
+    load_moves,
+)
+from parser.turn_extractor import deduplicate_and_sort_frames, extract_turns
+from tracker.wavu_wank_client import fetch_player_history, normalize_fight_id
+
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 8765
+DEFAULT_DB_PATH = str(PROJECT_ROOT / "data" / "tekken8.db")
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+PREP_CACHE_TTL_SEC = 600.0  # 10 minutes
+VIDEO_CACHE_TTL_SEC = 300.0  # 5 minutes
+
+CATEGORY_SPECS: tuple[tuple[str, str, str], ...] = (
+    ("power_crush", "아머기", "파워 크러시 (하얀 갑옷 이펙트)"),
+    ("heat_engager", "히트 발동", "히트 발동기 (붉은 히트 돌진)"),
+    ("lows", "하단", "하단 기술 (앉아 막고 기상 딜캐)"),
+    ("standing_punishable", "선자세 딜캐", "선자세 확정 딜캐 핵심 (-10F 이하)"),
+    ("plus_on_block", "가드 이득(+)", "상대 가드 이득 (+) 주의 기술"),
+)
+
+CONTENT_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+}
+
+
+def _parse_int_param(
+    query: dict[str, list[str]], key: str, default: int, *, minimum: int | None = None
+) -> int:
+    raw = (query.get(key) or [None])[0]
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        val = int(str(raw).strip())
+    except ValueError as exc:
+        raise ValueError(f"Invalid integer query parameter {key!r}: {raw!r}") from exc
+    if minimum is not None and val < minimum:
+        raise ValueError(f"Parameter {key!r} must be >= {minimum} (got {val})")
+    return val
+
+
+def _format_prep_move_row(move: dict[str, Any], category_key: str, slug: str) -> dict[str, Any]:
+    startup_val = move.get("startup")
+    on_block = move.get("on_block")
+    block_raw = str(move.get("block_raw") or "").strip()
+    if not block_raw and on_block is not None:
+        block_raw = f"{int(on_block):+d}"
+
+    oki_cmd = move.get("okizeme_command")
+    is_matched = move.get("video_source") == "okizeme" and bool(oki_cmd)
+    return {
+        "wavu_id": str(move.get("wavu_id") or ""),
+        "category": category_key,
+        "slug": slug,
+        "command": str(move.get("command") or ""),
+        "name": str(move.get("name") or "") or "-",
+        "ko_hit_level": str(move.get("hit_levels_ko") or "-"),
+        "hit_level": str(move.get("hit_level") or ""),
+        "startup": f"{startup_val}F" if startup_val is not None else (str(move.get("startup_raw") or "") or "-"),
+        "startup_num": int(startup_val) if startup_val is not None else None,
+        "block": block_raw or "-",
+        "on_block": int(on_block) if on_block is not None else None,
+        "hit": str(move.get("hit_raw") or "") or "-",
+        "ch": str(move.get("ch_raw") or "") or "-",
+        "visual_cues": list(move.get("visual_cues") or []),
+        "leo_response": str(move.get("counter_action") or "-"),
+        "video_url": str(move.get("video_url") or ""),
+        "okizeme_command": str(oki_cmd) if oki_cmd else None,
+        "wavu_url": str(move.get("fallback_wavu_url") or ""),
+        "okizeme_char_url": str(move.get("fallback_okizeme_char_url") or ""),
+        "is_okizeme_matched": is_matched,
+    }
+
+
+@dataclass
+class UIAppState:
+    """Thread-safe backend application state with TTL caches for Okizeme/Wavu lookups."""
+
+    db_path: str = DEFAULT_DB_PATH
+    default_fight_id: str | None = None
+    moves_path: str = str(DEFAULT_MOVES_PATH)
+    prep_ttl_sec: float = PREP_CACHE_TTL_SEC
+    video_ttl_sec: float = VIDEO_CACHE_TTL_SEC
+    fetch_opponent_fn: Callable[..., tuple[list[dict[str, Any]], dict[str, Any]]] = fetch_opponent_moves
+    fetch_video_fn: Callable[..., str | None] = fetch_okizeme_presigned_url
+    fetch_history_fn: Callable[..., dict[str, Any]] = fetch_player_history
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+    _prep_cache: dict[str, tuple[float, list[dict[str, Any]], dict[str, Any]]] = field(
+        default_factory=dict, init=False, repr=False
+    )
+    _video_cache: dict[tuple[str, str], tuple[float, str]] = field(
+        default_factory=dict, init=False, repr=False
+    )
+
+    def get_opponent_moves(
+        self, opponent: str, *, refresh: bool = False
+    ) -> tuple[list[dict[str, Any]], dict[str, Any], bool]:
+        """Fetch opponent moves with 10-minute in-memory TTL cache."""
+        names = resolve_character_names(opponent)
+        slug = names["okizeme_slug"]
+        now = time.monotonic()
+
+        if not refresh:
+            with self._lock:
+                entry = self._prep_cache.get(slug)
+                if entry is not None:
+                    expires_at, cached_moves, cached_meta = entry
+                    if now < expires_at:
+                        return cached_moves, dict(cached_meta), True
+
+        opp_moves, meta = self.fetch_opponent_fn(names["display"])
+        with self._lock:
+            self._prep_cache[slug] = (
+                time.monotonic() + self.prep_ttl_sec,
+                opp_moves,
+                meta,
+            )
+        return opp_moves, dict(meta), False
+
+    def get_video_presigned_url(
+        self, slug: str, command: str
+    ) -> tuple[str | None, bool, str]:
+        """Resolve short-lived MP4 presignedUrl with 5-minute TTL cache."""
+        clean_slug = slug.strip().lower()
+        clean_cmd = command.strip()
+        key = (clean_slug, clean_cmd)
+        now = time.monotonic()
+
+        with self._lock:
+            cached_entry = self._video_cache.get(key)
+            if cached_entry is not None and now < cached_entry[0]:
+                return cached_entry[1], True, clean_cmd
+
+        resolved_cmd = clean_cmd
+        presigned = self.fetch_video_fn(clean_slug, clean_cmd)
+        # Fallback if '+' in a raw query param got decoded into a space
+        if not presigned and " " in clean_cmd:
+            alt_cmd = clean_cmd.replace(" ", "+")
+            presigned = self.fetch_video_fn(clean_slug, alt_cmd)
+            if presigned:
+                resolved_cmd = alt_cmd
+
+        if presigned:
+            with self._lock:
+                self._video_cache[(clean_slug, clean_cmd)] = (
+                    time.monotonic() + self.video_ttl_sec,
+                    presigned,
+                )
+                if resolved_cmd != clean_cmd:
+                    self._video_cache[(clean_slug, resolved_cmd)] = (
+                        time.monotonic() + self.video_ttl_sec,
+                        presigned,
+                    )
+        return presigned, False, resolved_cmd
+
+    def build_prep_response(
+        self, opponent: str, *, limit: int = 10, refresh: bool = False
+    ) -> dict[str, Any]:
+        names = resolve_character_names(opponent)
+        opp_moves, meta, cached = self.get_opponent_moves(opponent, refresh=refresh)
+        leo_moves = load_moves(self.moves_path)
+        prep = build_matchup_prep(
+            names["display"],
+            opp_moves,
+            leo_moves,
+            limit=limit,
+            meta=meta,
+        )
+
+        formatted_categories: dict[str, list[dict[str, Any]]] = {}
+        counts: dict[str, int] = {}
+        category_meta: list[dict[str, Any]] = []
+        for key, short_label, title in CATEGORY_SPECS:
+            raw_rows = prep["categories"].get(key, [])
+            rows = [
+                _format_prep_move_row(m, key, names["okizeme_slug"]) for m in raw_rows
+            ]
+            formatted_categories[key] = rows
+            counts[key] = len(rows)
+            category_meta.append(
+                {
+                    "key": key,
+                    "label": short_label,
+                    "title": title,
+                    "count": len(rows),
+                }
+            )
+
+        stats = prep["video_match_stats"]
+        return {
+            "ok": True,
+            "opponent": prep["opponent"],
+            "slug": names["okizeme_slug"],
+            "limit": int(limit),
+            "cached": cached,
+            "meta": {
+                "opponent": prep["opponent"],
+                "slug": names["okizeme_slug"],
+                "total_moves": int(stats.get("total_moves") or 0),
+                "matched_count": int(stats.get("matched_count") or 0),
+                "match_rate": float(stats.get("match_rate") or 0.0),
+                "okizeme_available": bool(stats.get("okizeme_available")),
+                "okizeme_error": stats.get("okizeme_error"),
+                "okizeme_db_url": str(
+                    stats.get("okizeme_character_url")
+                    or f"https://okizeme.gg/database/{names['okizeme_slug']}"
+                ),
+                "wavu_movelist_url": str(
+                    stats.get("wavu_movelist_url")
+                    or f"https://wavu.wiki/t/{names['wavu_page']}_movelist"
+                ),
+            },
+            "category_meta": category_meta,
+            "categories": formatted_categories,
+            "counts": counts,
+            "total_listed": sum(counts.values()),
+        }
+
+    def build_matchups_response(
+        self,
+        *,
+        fight_id: str | None = None,
+        char_filter: str | None = "Leo",
+        min_games: int = 3,
+        top_n: int = 3,
+        recent_n: int = 50,
+    ) -> dict[str, Any]:
+        raw_fid = (fight_id or "").strip() or (self.default_fight_id or "").strip()
+        norm_id = normalize_fight_id(raw_fid) if raw_fid else None
+        effective_char = char_filter.strip() if char_filter and char_filter.strip() else None
+
+        if self.db_path != ":memory:" and not Path(self.db_path).exists():
+            return {
+                "ok": True,
+                "has_data": False,
+                "fight_id": norm_id or "",
+                "char_filter": effective_char,
+                "db_path": self.db_path,
+                "message": (
+                    f"DB 파일({self.db_path})이 아직 생성되지 않았습니다. "
+                    "상단 입력창에 Tekken Fight ID를 넣고 'Wavu Wank 동기화'를 실행하세요."
+                ),
+                "summary": None,
+            }
+
+        with closing(init_db(self.db_path)) as conn:
+            matches = get_online_matches(
+                conn,
+                fight_id=norm_id,
+                p1_char=effective_char,
+            )
+            stored_fids = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT DISTINCT fight_id FROM online_matches WHERE fight_id IS NOT NULL ORDER BY fight_id"
+                ).fetchall()
+            ]
+
+        if not matches:
+            return {
+                "ok": True,
+                "has_data": False,
+                "fight_id": norm_id or "",
+                "char_filter": effective_char,
+                "db_path": self.db_path,
+                "available_fight_ids": stored_fids,
+                "message": (
+                    f"DB({self.db_path})에 조회 가능한 매치 기록이 없습니다"
+                    + (f" (Fight ID: {norm_id})" if norm_id else "")
+                    + ". Wavu Wank 동기화를 먼저 실행해 주세요."
+                ),
+                "summary": None,
+            }
+
+        summary = analyze_matchups(
+            matches,
+            char_filter=effective_char,
+            min_games=min_games,
+            top_n=top_n,
+            recent_n=recent_n,
+        )
+        return {
+            "ok": True,
+            "has_data": True,
+            "fight_id": norm_id or (stored_fids[0] if len(stored_fids) == 1 else ""),
+            "char_filter": effective_char,
+            "db_path": self.db_path,
+            "available_fight_ids": stored_fids,
+            "summary": summary,
+        }
+
+    def sync_wank(
+        self,
+        fight_id: str,
+        *,
+        char_filter: str | None = "Leo",
+        min_games: int = 3,
+        top_n: int = 3,
+        recent_n: int = 50,
+    ) -> dict[str, Any]:
+        history = self.fetch_history_fn(fight_id)
+        matches = history.get("matches") or []
+        norm_id = history["fight_id"]
+
+        with closing(init_db(self.db_path)) as conn:
+            for match in matches:
+                upsert_online_match(conn, match)
+            stored_all = get_online_matches(conn, fight_id=norm_id)
+
+        effective_char = char_filter.strip() if char_filter and char_filter.strip() else None
+        filtered_matches = [
+            m
+            for m in stored_all
+            if not effective_char or str(m.get("p1_char") or "").strip().lower() == effective_char.lower()
+        ]
+        summary = (
+            analyze_matchups(
+                filtered_matches,
+                char_filter=effective_char,
+                min_games=min_games,
+                top_n=top_n,
+                recent_n=recent_n,
+            )
+            if filtered_matches
+            else None
+        )
+        self.default_fight_id = norm_id
+
+        return {
+            "ok": True,
+            "has_data": bool(filtered_matches),
+            "fight_id": norm_id,
+            "player_name": history.get("player_name", norm_id),
+            "platform": history.get("platform", ""),
+            "source_url": history.get("source_url", ""),
+            "fetched_games": len(matches),
+            "total_stored": len(stored_all),
+            "ratings": history.get("ratings", []),
+            "summary": summary,
+        }
+
+    def build_leo_cheatsheet_response(self) -> dict[str, Any]:
+        moves = load_moves(self.moves_path)
+        meta_path = Path(self.moves_path).with_name("leo_moves_meta.json")
+        meta: dict[str, Any] = {}
+        if meta_path.exists():
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                meta = {}
+
+        enriched: list[dict[str, Any]] = []
+        for m in moves:
+            item = dict(m)
+            item["bucket"] = classify_move(m)
+            item["bucket_label"] = BUCKET_LABELS_KO.get(item["bucket"], item["bucket"])
+            item["remarks"] = _extract_special_remarks(m)
+            enriched.append(item)
+
+        standing_punishers = sorted(
+            [
+                m
+                for m in enriched
+                if m.get("can_punish") is True and str(m.get("stance", "standing")).lower() == "standing"
+            ],
+            key=lambda m: (int(m["startup"]), -int(m["on_hit"]), int(m["move_id"])),
+        )
+        ws_punishers = sorted(
+            [
+                m
+                for m in enriched
+                if m.get("can_punish") is True and str(m.get("stance", "")).lower() == "ws"
+            ],
+            key=lambda m: (int(m["startup"]), -int(m["on_hit"]), int(m["move_id"])),
+        )
+
+        return {
+            "ok": True,
+            "meta": meta,
+            "total_moves": len(enriched),
+            "standing_punishers": standing_punishers,
+            "ws_punishers": ws_punishers,
+            "moves": enriched,
+        }
+
+    def build_replay_demo_response(self) -> dict[str, Any]:
+        from cli import build_demo_deathmatch_frames
+
+        moves = load_moves(self.moves_path)
+        moves_map = build_moves_map(moves)
+        sim_matches = build_demo_deathmatch_frames()
+
+        with closing(init_db(":memory:")) as conn:
+            for match_meta, raw_frames in sim_matches:
+                insert_match(conn, match_meta)
+                for frame in deduplicate_and_sort_frames(raw_frames):
+                    insert_raw_frame(conn, frame)
+                extracted = extract_turns(raw_frames, moves_map)
+                audited = audit_reasoning(extracted, moves_map)
+                for turn in audited:
+                    turn["match_id"] = match_meta["match_id"]
+                    insert_turn_event(conn, turn)
+
+            events = [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT * FROM turn_events ORDER BY match_id, start_frame, turn_id"
+                ).fetchall()
+            ]
+
+        grouped_matches: list[list[dict[str, Any]]] = []
+        by_match: dict[str, list[dict[str, Any]]] = {}
+        for event in events:
+            mid = str(event["match_id"])
+            if mid not in by_match:
+                by_match[mid] = []
+                grouped_matches.append(by_match[mid])
+            by_match[mid].append(event)
+
+        adv_ev_raw = calculate_advantage_ev(events, moves_map)
+        advantage_ev = [
+            {
+                "bucket": bucket,
+                "label": BUCKET_LABELS_KO.get(bucket, bucket),
+                **stats,
+            }
+            for bucket, stats in sorted(
+                adv_ev_raw.items(),
+                key=lambda kv: (-float(kv[1]["edmg"]), -int(kv[1]["count"])),
+            )
+        ]
+
+        punish_eval = evaluate_punish_opportunities(events, moves_map)
+        confirmed_misses = []
+        for miss in punish_eval["confirmed_misses"]:
+            uid = miss.get("p1_move_id")
+            used_cmd = (
+                f"{moves_map[uid]['command']} ({miss['used_startup']}F)"
+                if uid is not None and uid in moves_map
+                else "미입력 (가드/대기)"
+            )
+            confirmed_misses.append(
+                {
+                    **miss,
+                    "guard_stance_label": "앉아(WS)" if miss.get("guard_stance") == "crouching" else "선자세",
+                    "used_move_label": used_cmd,
+                    "top_recommendations": list(reversed(miss["recommended_moves"]))[:5],
+                }
+            )
+
+        audited = audit_reasoning(events, moves_map)
+        verdict_counts = dict(Counter(e.get("reasoning_verdict") for e in audited))
+        reasoning_warnings = []
+        for entry in audited:
+            if entry.get("reasoning_verdict") in (
+                "unjustified_risk",
+                "autopilot_repeat",
+                "string_risk",
+            ):
+                mid = entry.get("p1_move_id")
+                move_label = (
+                    f"{moves_map[mid]['command']} ({moves_map[mid]['name']})"
+                    if mid is not None and mid in moves_map
+                    else "-"
+                )
+                reasoning_warnings.append(
+                    {
+                        "match_id": entry.get("match_id"),
+                        "start_frame": entry.get("start_frame"),
+                        "frame_adv": entry.get("frame_adv"),
+                        "move_label": move_label,
+                        "reasoning_verdict": entry.get("reasoning_verdict"),
+                        "inferred_intent": entry.get("inferred_intent"),
+                    }
+                )
+
+        adaptation_raw = analyze_adaptation(grouped_matches, moves_map)
+        adaptation_rows = [
+            {
+                "bucket": bucket,
+                "label": BUCKET_LABELS_KO.get(bucket, bucket),
+                **trend,
+            }
+            for bucket, trend in adaptation_raw.get("bucket_trends", {}).items()
+        ]
+
+        counter_adj = recommend_counter_adjustment(events, moves_map)
+        reaction_rates_labeled = [
+            {
+                "key": k,
+                "label": REACTION_LABELS_KO.get(k, k),
+                "rate": v,
+            }
+            for k, v in counter_adj.get("reaction_rates", {}).items()
+            if v > 0
+        ]
+        recommended_counter_moves = [
+            {
+                "command": m["command"],
+                "name": m["name"],
+                "startup": m["startup"],
+                "hit_level": m["hit_level"],
+                "on_block": m["on_block"],
+                "on_hit": m["on_hit"],
+                "remarks": _extract_special_remarks(m),
+            }
+            for m in counter_adj.get("recommended_moves", [])
+        ]
+
+        return {
+            "ok": True,
+            "is_demo": True,
+            "banner_message": "현재 데모 데이터 표시 중 — PC판 메모리 로거 연동 시 실전 리플레이 표시 예정",
+            "overview": {
+                "match_count": len(grouped_matches),
+                "turn_count": len(events),
+                "total_net_damage": sum(int(e.get("net_damage") or 0) for e in events),
+                "verdict_counts": verdict_counts,
+            },
+            "advantage_ev": advantage_ev,
+            "punish_analysis": {
+                "confirmed_misses": confirmed_misses,
+                "borderline_excluded_count": len(punish_eval["borderline_misses"]),
+                "pushback_safe_excluded_count": len(punish_eval["pushback_safe"]),
+            },
+            "reasoning_warnings": reasoning_warnings,
+            "adaptation": {
+                "early_match_count": adaptation_raw.get("early_match_count", 0),
+                "late_match_count": adaptation_raw.get("late_match_count", 0),
+                "stagnated_buckets": adaptation_raw.get("stagnated_buckets", []),
+                "rows": adaptation_rows,
+            },
+            "counter_adjustment": {
+                "sample_size": counter_adj.get("sample_size", 0),
+                "dominant_reaction": counter_adj.get("dominant_reaction"),
+                "dominant_rate": counter_adj.get("dominant_rate", 0.0),
+                "strategy": counter_adj.get("strategy"),
+                "reason": counter_adj.get("reason", ""),
+                "reaction_rates": reaction_rates_labeled,
+                "recommended_moves": recommended_counter_moves,
+            },
+        }
+
+
+class LocalUIHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer carrying an explicit UIAppState."""
+
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        RequestHandlerClass: type[BaseHTTPRequestHandler],
+        app_state: UIAppState,
+    ) -> None:
+        self.app_state = app_state
+        super().__init__(server_address, RequestHandlerClass)
+
+
+class LocalUIRequestHandler(BaseHTTPRequestHandler):
+    """HTTP request handler for static UI assets and JSON analyzer endpoints."""
+
+    server: LocalUIHTTPServer
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        # Keep stdout clean for CLI/tests unless explicitly debugging
+        return
+
+    def _send_bytes(
+        self,
+        status: int,
+        content_type: str,
+        payload: bytes,
+        *,
+        cache_control: str = "no-store",
+    ) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", cache_control)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _send_json(self, status: int, data: dict[str, Any]) -> None:
+        encoded = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self._send_bytes(status, "application/json; charset=utf-8", encoded)
+
+    def _serve_static_file(self, relative_path: str) -> None:
+        decoded = urllib.parse.unquote(relative_path)
+        for candidate in (relative_path, decoded):
+            if "\x00" in candidate or "\\" in candidate:
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"ok": False, "error": "Forbidden path"},
+                )
+                return
+            parts = [p for p in candidate.split("/") if p != ""]
+            if ".." in parts:
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"ok": False, "error": "Path traversal blocked"},
+                )
+                return
+
+        clean_rel = decoded.lstrip("/")
+        if not clean_rel:
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Not found"})
+            return
+
+        static_root = STATIC_DIR.resolve()
+        try:
+            target = (static_root / clean_rel).resolve()
+        except OSError:
+            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Invalid path"})
+            return
+
+        if not target.is_relative_to(static_root):
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"ok": False, "error": "Path outside static root"},
+            )
+            return
+
+        if not target.is_file():
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "File not found"})
+            return
+
+        ext = target.suffix.lower()
+        ctype = CONTENT_TYPES.get(ext) or (
+            mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+        )
+        self._send_bytes(
+            HTTPStatus.OK,
+            ctype,
+            target.read_bytes(),
+            cache_control="no-cache",
+        )
+
+    def do_GET(self) -> None:  # noqa: N802
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        state = self.server.app_state
+
+        try:
+            if path in ("/", "/index.html"):
+                self._serve_static_file("index.html")
+                return
+
+            if path.startswith("/static/"):
+                self._serve_static_file(path[len("/static/") :])
+                return
+
+            if path == "/api/health":
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "status": "ok",
+                        "db_path": state.db_path,
+                        "fight_id": state.default_fight_id or "",
+                    },
+                )
+                return
+
+            if path == "/api/prep":
+                opp = (query.get("opp") or ["Heihachi"])[0].strip() or "Heihachi"
+                limit = _parse_int_param(query, "limit", 10, minimum=0)
+                refresh_raw = ((query.get("refresh") or ["0"])[0] or "").strip().lower()
+                refresh = refresh_raw in ("1", "true", "yes")
+                self._send_json(
+                    HTTPStatus.OK,
+                    state.build_prep_response(opp, limit=limit, refresh=refresh),
+                )
+                return
+
+            if path == "/api/video":
+                slug = (query.get("slug") or [""])[0].strip().lower()
+                command = (query.get("command") or [""])[0].strip()
+                if not slug or not command:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {
+                            "ok": False,
+                            "error": "Both 'slug' and 'command' query parameters are required.",
+                        },
+                    )
+                    return
+
+                char_url = f"https://okizeme.gg/database/{slug}"
+                fallback_url = build_okizeme_move_url(slug, command)
+                try:
+                    presigned_url, cached, resolved_cmd = state.get_video_presigned_url(
+                        slug, command
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": False,
+                            "slug": slug,
+                            "command": command,
+                            "error": f"{type(exc).__name__}: {exc}",
+                            "fallback_url": fallback_url,
+                            "character_url": char_url,
+                        },
+                    )
+                    return
+
+                if presigned_url:
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "slug": slug,
+                            "command": resolved_cmd,
+                            "presignedUrl": presigned_url,
+                            "cached": cached,
+                            "fallback_url": build_okizeme_move_url(slug, resolved_cmd),
+                        },
+                    )
+                else:
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": False,
+                            "slug": slug,
+                            "command": command,
+                            "error": "Okizeme.gg did not return a presigned video URL for this command.",
+                            "fallback_url": fallback_url,
+                            "character_url": char_url,
+                        },
+                    )
+                return
+
+            if path == "/api/matchups":
+                fid = (query.get("fight_id") or [None])[0]
+                char_val = (query.get("char") or ["Leo"])[0]
+                min_games = _parse_int_param(query, "min_games", 3, minimum=1)
+                top_n = _parse_int_param(query, "top", 3, minimum=1)
+                recent_n = _parse_int_param(query, "recent", 50, minimum=1)
+                self._send_json(
+                    HTTPStatus.OK,
+                    state.build_matchups_response(
+                        fight_id=fid,
+                        char_filter=char_val,
+                        min_games=min_games,
+                        top_n=top_n,
+                        recent_n=recent_n,
+                    ),
+                )
+                return
+
+            if path == "/api/leo-cheatsheet":
+                self._send_json(HTTPStatus.OK, state.build_leo_cheatsheet_response())
+                return
+
+            if path == "/api/replay-demo":
+                self._send_json(HTTPStatus.OK, state.build_replay_demo_response())
+                return
+
+            self._send_json(
+                HTTPStatus.NOT_FOUND,
+                {"ok": False, "error": f"Unknown endpoint: {path}"},
+            )
+        except ValueError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"ok": False, "error": f"{type(exc).__name__}: {exc}"},
+            )
+
+    def do_POST(self) -> None:  # noqa: N802
+        parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path != "/api/sync-wank":
+            self._send_json(
+                HTTPStatus.NOT_FOUND,
+                {"ok": False, "error": f"Unknown POST endpoint: {parsed.path}"},
+            )
+            return
+
+        state = self.server.app_state
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+            raw_body = self.rfile.read(length) if length > 0 else b"{}"
+            payload = json.loads(raw_body.decode("utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("JSON request body must be an object.")
+
+            fight_id = str(payload.get("fight_id") or "").strip()
+            if not fight_id:
+                raise ValueError("'fight_id' is required.")
+
+            result = state.sync_wank(
+                fight_id,
+                char_filter=str(payload.get("char") or "Leo"),
+                min_games=int(payload.get("min_games") or 3),
+                top_n=int(payload.get("top") or 3),
+                recent_n=int(payload.get("recent") or 50),
+            )
+            self._send_json(HTTPStatus.OK, result)
+        except ValueError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+        except json.JSONDecodeError as exc:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": f"Invalid JSON body: {exc}"},
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(
+                HTTPStatus.BAD_GATEWAY,
+                {"ok": False, "error": f"{type(exc).__name__}: {exc}"},
+            )
+
+
+def create_server(
+    *,
+    host: str = DEFAULT_HOST,
+    port: int = DEFAULT_PORT,
+    db_path: str = DEFAULT_DB_PATH,
+    fight_id: str | None = None,
+    moves_path: str = str(DEFAULT_MOVES_PATH),
+    **state_kwargs: Any,
+) -> LocalUIHTTPServer:
+    """Create a configured LocalUIHTTPServer bound to host:port (port=0 picks ephemeral port)."""
+    state = UIAppState(
+        db_path=db_path,
+        default_fight_id=fight_id,
+        moves_path=moves_path,
+        **state_kwargs,
+    )
+    return LocalUIHTTPServer((host, int(port)), LocalUIRequestHandler, state)
+
+
+def serve_ui(
+    *,
+    host: str = DEFAULT_HOST,
+    port: int = DEFAULT_PORT,
+    db_path: str = DEFAULT_DB_PATH,
+    fight_id: str | None = None,
+    moves_path: str = str(DEFAULT_MOVES_PATH),
+    no_open: bool = False,
+) -> int:
+    """Start local web GUI server and optionally attempt opening browser until Ctrl+C."""
+    server = create_server(
+        host=host,
+        port=port,
+        db_path=db_path,
+        fight_id=fight_id,
+        moves_path=moves_path,
+    )
+    bound_host, bound_port = server.server_address[:2]
+    url = f"http://{bound_host}:{bound_port}"
+    print(f"tekken8_analyzer 로컬 웹 GUI 서버 실행 중: {url}", flush=True)
+    print(f"  - DB 경로   : {db_path}", flush=True)
+    if fight_id:
+        print(f"  - Fight ID  : {fight_id}", flush=True)
+    print("  - 종료하려면 Ctrl+C 를 누르세요.", flush=True)
+
+    if not no_open:
+        try:
+            import webbrowser
+
+            webbrowser.open(url)
+        except Exception:  # noqa: BLE001
+            pass
+
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n로컬 웹 GUI 서버를 종료합니다.", flush=True)
+    finally:
+        server.shutdown()
+        server.server_close()
+    return 0

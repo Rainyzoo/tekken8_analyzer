@@ -31,6 +31,13 @@ tekken8_analyzer/
 ├── tracker/
 │   ├── __init__.py
 │   └── wavu_wank_client.py         # Wavu Wank PS5 Tekken Fight ID 전적·레이팅(μ, σ²) 조회 및 파싱 클라이언트
+├── ui/
+│   ├── __init__.py
+│   ├── server.py                   # Python 표준 라이브러리 ThreadingHTTPServer 기반 로컬 API·정적 파일 서버
+│   └── static/
+│       ├── index.html              # 4탭 실전 파훼표·전적·레오 치트시트·리플레이 데모 단일 페이지 UI
+│       ├── styles.css              # 외부 CDN 없는 다크 테마 실전용 스타일시트
+│       └── app.js                  # Okizeme 540p 영상 재생(속도 조절), localStorage 연습 체크, SVG 추세 차트
 ├── scripts/
 │   ├── __init__.py
 │   └── sync_frame_data.py          # Wavu Wiki(Cargo API tracksLeft/Right 연동) / TekkenDocs 프레임 데이터 동기화
@@ -41,8 +48,9 @@ tekken8_analyzer/
 │   ├── test_phase2.py              # Phase 2 턴 추출, 데스 매치 분석, 리포트 및 CLI 테스트
 │   ├── test_phase3.py              # Phase 3/3.5/3.6 자세별 딜캐·Wavu Wank 매치업 트래커 테스트
 │   ├── test_phase3_7.py            # Phase 3.7 사거리 필터 및 문맥·결과 교차 리즈닝 감사 테스트
-│   └── test_phase4a.py             # Phase 4-A 레오 데이터 보정 및 Okizeme 연동 파훼표(prep) 테스트
-├── cli.py                          # 치트시트, 데스 매치 데모, Wavu Wank 동기화(sync-wank), 매치업(matchups), 파훼표(prep) CLI
+│   ├── test_phase4a.py             # Phase 4-A 레오 데이터 보정 및 Okizeme 연동 파훼표(prep) 테스트
+│   └── test_phase4b_ui.py          # Phase 4-B 로컬 웹 GUI 서버·API 캐시·보안·UI CLI 테스트
+├── cli.py                          # 치트시트, 데모, sync-wank, matchups, prep, 로컬 웹 GUI(ui) CLI
 └── README.md
 ```
 
@@ -65,7 +73,11 @@ tekken8_analyzer/
 - **`analyzer/matchup_analyzer.py`**: `analyze_matchups`와 `generate_matchup_report`로 캐릭터별 승률, 공동 순위를 포함한 취약 매치업 Top N, 상대 레이팅 5구간 손익(`Δμ`), 최근 N전 vs 전체·시간순 구간 추세, 풀세트(3:2 / 2:3) 클러치 승률, 동일 상대 연전(1판차 vs 2판차 vs 3판차+) 적응력을 분석합니다.
 - **`analyzer/matchup_prep.py`**: `fetch_opponent_moves`, `fetch_okizeme_videos`, `build_matchup_prep`, `render_matchup_prep_markdown`으로 상대 기술의 한글 판정/타수·시각 단서(하얀 갑옷 아머기, 히트 돌진, 호밍 등), 레오 확정 딜캐, Okizeme.gg 영상 링크를 통합한 5개 카테고리 실전 파훼표를 생성합니다.
 
-### 4. `scripts/sync_frame_data.py` (프레임 데이터 동기화)
+### 4. `ui/` (로컬 웹 GUI)
+- 추가 패키지·외부 CDN 없이 `http.server.ThreadingHTTPServer`와 단일 페이지 다크 테마 프론트엔드(`index.html`, `styles.css`, `app.js`)로 동작합니다.
+- **4개 탭 구성:** `파훼표 (Matchup Prep)`(좌측 시각 단서 표 + 우측 고정 540p Okizeme 영상 플레이어 · `0.5x/0.75x/1.0x` 배속 · `localStorage` 연습 체크), `내 전적 & 취약 매치업`(Wavu Wank 동기화, 파훼표 바로 열기, SVG `μ` 그래프), `레오 치트시트`(선자세/기상 딜캐 + 23종 전체 DB), `리플레이 분석 (Demo / Phase 2)`.
+
+### 5. `scripts/sync_frame_data.py` (프레임 데이터 동기화)
 - 1순위 Wavu Wiki(Cargo API `tracksLeft -> tracks_cw` / `tracksRight -> tracks_ccw` 연동 → HTML movelist 폴백), 2순위 TekkenDocs API 순으로 레오 프레임 데이터를 조회해 `data/leo_tactical_overrides.json`과 커맨드 기준으로 병합합니다.
 - 동기화 결과는 `data/leo_moves.json`에 저장되며, 출처 URL·패치 버전·동기화 시각은 `data/leo_moves_meta.json`에 기록됩니다.
 
@@ -76,6 +88,12 @@ python3 scripts/sync_frame_data.py
 ## CLI 사용법
 
 ```bash
+# 로컬 웹 GUI 대시보드 실행 (파훼표 영상 플레이어 + 전적/레이팅 차트 + 레오 치트시트)
+python3 cli.py ui --db /tmp/tekken8.db --fight-id 3NJA-AGe2-fn68
+
+# 브라우저 자동 열기 없이 지정 포트로 실행
+python3 cli.py ui --host 127.0.0.1 --port 8765 --db data/tekken8.db --no-open
+
 # 레오 실전 전술 치트시트 출력 (실전 난이도 3 이하 필터링, 선자세/앉아 딜캐 분리)
 python3 cli.py cheatsheet
 

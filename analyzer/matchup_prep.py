@@ -705,7 +705,8 @@ def build_matchup_prep(
     meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Classify opponent moves into 5 visual-cue categories and map Leo punishes."""
-    cap = max(1, int(limit))
+    limit_val = int(limit)
+    cap: int | None = None if limit_val <= 0 else limit_val
     display_name = (
         str(meta["opponent"])
         if meta and meta.get("opponent")
@@ -896,7 +897,7 @@ def build_matchup_prep(
 
     return {
         "opponent": display_name,
-        "limit": cap,
+        "limit": limit_val,
         "video_match_stats": stats,
         "categories": {
             "power_crush": pc_rows,
@@ -939,10 +940,11 @@ def render_matchup_prep_markdown(prep: dict[str, Any]) -> str:
         links.append(f"[Wavu Movelist]({stats['wavu_movelist_url']})")
     links_str = " | ".join(links) if links else "-"
 
+    limit_label = "전체" if int(prep["limit"]) <= 0 else f"{prep['limit']}개"
     lines: list[str] = [
         f"# 레오(Leo) vs {opp} 실전 파훼표 (시각 단서 · Okizeme 영상 연동)",
         "",
-        f"- **출처 및 매칭:** {oki_status} | {links_str} | **카테고리당 최대:** {prep['limit']}개",
+        f"- **출처 및 매칭:** {oki_status} | {links_str} | **카테고리당 최대:** {limit_label}",
         "",
     ]
 

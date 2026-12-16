@@ -1207,6 +1207,44 @@ def main(argv: list[str] | None = None) -> int:
         help="Use offline simulated opponent fixture without network requests",
     )
 
+    from ui.server import DEFAULT_HOST, DEFAULT_PORT, serve_ui
+
+    ui_parser = subparsers.add_parser(
+        "ui",
+        help="Start local web GUI server for matchup prep video player and stats dashboard",
+    )
+    ui_parser.add_argument(
+        "--host",
+        default=DEFAULT_HOST,
+        help=f"Bind address (default: {DEFAULT_HOST})",
+    )
+    ui_parser.add_argument(
+        "--port",
+        type=int,
+        default=DEFAULT_PORT,
+        help=f"TCP port (default: {DEFAULT_PORT})",
+    )
+    ui_parser.add_argument(
+        "--db",
+        default=DEFAULT_DB_PATH,
+        help=f"SQLite database path (default: {DEFAULT_DB_PATH})",
+    )
+    ui_parser.add_argument(
+        "--fight-id",
+        default=None,
+        help="Default Tekken 8 Fight ID for matchups/sync dashboard",
+    )
+    ui_parser.add_argument(
+        "--moves-path",
+        default=str(DEFAULT_MOVES_PATH),
+        help="Path to leo_moves.json",
+    )
+    ui_parser.add_argument(
+        "--no-open",
+        action="store_true",
+        help="Do not automatically open the browser on server start",
+    )
+
     args = parser.parse_args(argv)
     if args.command == "cheatsheet":
         print(
@@ -1251,6 +1289,15 @@ def main(argv: list[str] | None = None) -> int:
                 moves_path=args.moves_path,
                 demo=args.demo,
             )
+        )
+    elif args.command == "ui":
+        return serve_ui(
+            host=args.host,
+            port=args.port,
+            db_path=args.db,
+            fight_id=args.fight_id,
+            moves_path=args.moves_path,
+            no_open=args.no_open,
         )
     return 0
 

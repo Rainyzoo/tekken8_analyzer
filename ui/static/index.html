@@ -1,0 +1,554 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="철권 8 레오(Leo) 파훼표 영상 플레이어, Wavu Wank 전적/레이팅 대시보드 및 리플레이 분석기" />
+  <title>Tekken 8 Leo Lab — 파훼표 &amp; 전적 대시보드</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">L8</div>
+        <div class="brand-text">
+          <h1>Tekken 8 Leo Lab</h1>
+          <p id="headerSubtitle" class="brand-sub">로컬 파훼표 영상 플레이어 · 전적 대시보드 · 프레임 분석</p>
+        </div>
+      </div>
+
+      <nav class="tab-nav" aria-label="주요 메뉴">
+        <button type="button" class="tab-btn active" data-tab="prep">파훼표 (Matchup Prep)</button>
+        <button type="button" class="tab-btn" data-tab="matchups">내 전적 &amp; 취약 매치업</button>
+        <button type="button" class="tab-btn" data-tab="cheatsheet">레오 치트시트</button>
+        <button type="button" class="tab-btn" data-tab="replay">리플레이 분석 (Demo / Phase 2)</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="main-shell">
+    <!-- =========================================================
+         Tab 1: Matchup Prep + Sticky Okizeme Video Panel
+         ========================================================= -->
+    <section id="tab-prep" class="tab-panel active">
+      <div class="panel-card controls-card">
+        <div class="char-bar">
+          <div class="char-quick-wrap">
+            <span id="quickOppLabel" class="control-label">빠른 상대 선택</span>
+            <div id="quickOppButtons" class="quick-btn-row"></div>
+          </div>
+
+          <form id="oppSearchForm" class="opp-form">
+            <label for="oppInput" class="sr-only">상대 캐릭터 입력</label>
+            <input
+              id="oppInput"
+              type="text"
+              list="t8CharacterList"
+              placeholder="캐릭터명 입력 (예: Heihachi, Jin, Armor King)"
+              autocomplete="off"
+            />
+            <datalist id="t8CharacterList">
+              <option value="Heihachi"></option>
+              <option value="Leroy"></option>
+              <option value="Armor King"></option>
+              <option value="Jun"></option>
+              <option value="Jin"></option>
+              <option value="Kazuya"></option>
+              <option value="Reina"></option>
+              <option value="Bryan"></option>
+              <option value="Dragunov"></option>
+              <option value="King"></option>
+              <option value="Xiaoyu"></option>
+              <option value="Lili"></option>
+              <option value="Alisa"></option>
+              <option value="Feng"></option>
+              <option value="Nina"></option>
+              <option value="Yoshimitsu"></option>
+              <option value="Hwoarang"></option>
+              <option value="Steve"></option>
+              <option value="Lars"></option>
+              <option value="Law"></option>
+              <option value="Paul"></option>
+              <option value="Jack-8"></option>
+              <option value="Devil Jin"></option>
+              <option value="Victor"></option>
+              <option value="Clive"></option>
+              <option value="Lidia"></option>
+              <option value="Anna"></option>
+              <option value="Fahkumram"></option>
+            </datalist>
+            <button type="submit" class="btn btn-primary">조회</button>
+            <button type="button" id="prepRefreshBtn" class="btn btn-ghost" title="캐시 무시하고 Wavu/Okizeme 새로고침">새로고침</button>
+          </form>
+        </div>
+
+        <div class="prep-meta-bar" id="prepMetaBar">
+          <span class="meta-muted">상대 캐릭터를 선택하면 Wavu Wiki + Okizeme.gg 데이터를 불러옵니다.</span>
+        </div>
+
+        <div class="filter-bar">
+          <div id="prepCategoryPills" class="pill-row">
+            <button type="button" class="pill-btn active" data-cat="all">전체</button>
+            <button type="button" class="pill-btn" data-cat="power_crush">아머기</button>
+            <button type="button" class="pill-btn" data-cat="heat_engager">히트 발동</button>
+            <button type="button" class="pill-btn" data-cat="lows">하단</button>
+            <button type="button" class="pill-btn" data-cat="standing_punishable">선자세 딜캐</button>
+            <button type="button" class="pill-btn" data-cat="plus_on_block">가드 이득(+)</button>
+          </div>
+
+          <div class="filter-right">
+            <input
+              id="prepKeywordInput"
+              type="search"
+              class="search-input"
+              placeholder="커맨드, 기술명, 시각 단서, 레오 대응 검색..."
+            />
+            <select id="prepLimitSelect" class="select-input" aria-label="카테고리별 표시 개수">
+              <option value="5">5개씩</option>
+              <option value="10" selected>10개씩</option>
+              <option value="0">전체</option>
+            </select>
+            <label class="toggle-check">
+              <input id="hidePracticedToggle" type="checkbox" />
+              <span>연습 완료 숨기기</span>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <div class="prep-split-grid">
+        <div class="prep-list-col">
+          <div id="prepStatusBanner" class="status-banner hidden"></div>
+          <div id="prepListContainer" class="prep-list-container"></div>
+        </div>
+
+        <aside class="video-sticky-col" aria-label="모션 영상 플레이어">
+          <div class="panel-card video-panel">
+            <div class="video-panel-head">
+              <div>
+                <span id="videoMoveBadge" class="video-cat-tag">기술 선택 대기</span>
+                <h2 id="videoMoveTitle" class="video-title">좌측 표에서 기술을 클릭하세요</h2>
+              </div>
+              <div class="speed-group" role="group" aria-label="재생 속도">
+                <button type="button" class="speed-btn" data-rate="0.5">0.5x</button>
+                <button type="button" class="speed-btn" data-rate="0.75">0.75x</button>
+                <button type="button" class="speed-btn active" data-rate="1.0">1.0x</button>
+              </div>
+            </div>
+
+            <div class="video-stage">
+              <video
+                id="moveVideoPlayer"
+                class="video-element hidden"
+                controls
+                autoplay
+                loop
+                muted
+                playsinline
+                referrerpolicy="no-referrer"
+              ></video>
+              <div id="videoPlaceholder" class="video-fallback">
+                <p id="videoFallbackText">기술 행을 선택하면 Okizeme.gg 540p 모션 영상을 바로 재생합니다.</p>
+                <div id="videoFallbackLinks" class="fallback-links"></div>
+              </div>
+            </div>
+
+            <div id="videoDetailBox" class="video-detail-box hidden">
+              <div class="detail-frame-row">
+                <div class="detail-stat">
+                  <span class="stat-k">판정/타수</span>
+                  <strong id="detailHitLevel">-</strong>
+                </div>
+                <div class="detail-stat">
+                  <span class="stat-k">발동</span>
+                  <strong id="detailStartup" class="mono">-</strong>
+                </div>
+                <div class="detail-stat">
+                  <span class="stat-k">가드</span>
+                  <strong id="detailBlock" class="mono">-</strong>
+                </div>
+                <div class="detail-stat">
+                  <span class="stat-k">히트</span>
+                  <strong id="detailHit" class="mono">-</strong>
+                </div>
+              </div>
+
+              <div class="detail-cues-row">
+                <span class="detail-label">시각 단서</span>
+                <div id="detailCues" class="cue-badges"></div>
+              </div>
+
+              <div class="detail-counter-box">
+                <span class="detail-label">레오 실전 대응</span>
+                <p id="detailCounterText">-</p>
+              </div>
+
+              <div id="videoExternalLinks" class="detail-ext-links"></div>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- =========================================================
+         Tab 2: Online Matchups & Rating Trends
+         ========================================================= -->
+    <section id="tab-matchups" class="tab-panel">
+      <div class="panel-card controls-card">
+        <div class="sync-bar">
+          <form id="syncWankForm" class="sync-form">
+            <label for="fightIdInput" class="control-label">Tekken Fight ID</label>
+            <input
+              id="fightIdInput"
+              type="text"
+              placeholder="예: 3NJA-AGe2-fn68"
+              autocomplete="off"
+            />
+            <select id="matchupCharSelect" class="select-input" aria-label="주 캐릭터 필터">
+              <option value="Leo" selected>Leo</option>
+              <option value="">전체 캐릭터</option>
+            </select>
+            <button type="button" id="loadMatchupsBtn" class="btn btn-secondary">DB 조회</button>
+            <button type="submit" id="syncWankBtn" class="btn btn-primary">Wavu Wank 동기화</button>
+          </form>
+          <span id="syncStatusText" class="meta-muted"></span>
+        </div>
+      </div>
+
+      <div id="matchupsEmptyState" class="panel-card empty-card hidden">
+        <h2>저장된 온라인 전적이 없습니다</h2>
+        <p id="matchupsEmptyMsg"></p>
+      </div>
+
+      <div id="matchupsDashboard" class="dashboard-stack hidden">
+        <div class="kpi-grid" id="matchupsKpiGrid"></div>
+
+        <div class="two-col-grid">
+          <div class="panel-card">
+            <div class="card-head">
+              <h2>취약 매치업 Top (공동 순위 포함)</h2>
+              <span class="card-sub">클릭하면 바로 Tab 1 파훼표로 이동합니다</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>순위</th>
+                    <th>상대 캐릭터</th>
+                    <th class="num">경기</th>
+                    <th class="num">승/패</th>
+                    <th class="num">승률</th>
+                    <th class="num">득실</th>
+                    <th>파훼표</th>
+                  </tr>
+                </thead>
+                <tbody id="weakestMatchupsBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <div class="card-head">
+              <h2>상대 레이팅 구간별 손익 (표시 Δμ)</h2>
+              <span class="card-sub">비연속 구간 비교 지표</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>레이팅 구간</th>
+                    <th class="num">경기</th>
+                    <th class="num">승률</th>
+                    <th class="num">승 평균</th>
+                    <th class="num">패 평균</th>
+                    <th class="num">표시 Δμ 합계</th>
+                  </tr>
+                </thead>
+                <tbody id="ratingBracketsBody"></tbody>
+              </table>
+            </div>
+            <p class="table-footnote">
+              ※ Wavu Wank 개별 경기 정수 Δμ 반올림 오차 누적을 피하기 위해 상단 요약과 시간순 추세는 <code>종료 μ - 시작 μ</code>(실제 변동) 기준을, 비연속 경기 묶음인 레이팅 구간 손익은 <code>표시 Δμ 합계</code>를 사용합니다.
+            </p>
+          </div>
+        </div>
+
+        <div class="two-col-grid">
+          <div class="panel-card">
+            <div class="card-head">
+              <h2>최근 50전 vs 전체 추세 &amp; 연전(세트) 적응</h2>
+              <span id="setProgMeta" class="card-sub"></span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>구간</th>
+                    <th class="num">경기</th>
+                    <th class="num">승/패</th>
+                    <th class="num">승률</th>
+                    <th class="num">득실</th>
+                    <th class="num">실제 μ 변동</th>
+                    <th class="num">최장 연승/패</th>
+                  </tr>
+                </thead>
+                <tbody id="recentVsOverallBody"></tbody>
+              </table>
+            </div>
+            <div id="setProgressionChips" class="set-chips-row"></div>
+          </div>
+
+          <div class="panel-card">
+            <div class="card-head">
+              <h2>시간순 구간별 μ 흐름</h2>
+              <span class="card-sub">시작 μ → 종료 μ 추이</span>
+            </div>
+            <div id="muChartWrap" class="svg-chart-wrap"></div>
+          </div>
+        </div>
+
+        <div class="panel-card">
+          <div class="card-head">
+            <h2>시간순 블록 상세 (종료 μ - 시작 μ 검산)</h2>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>구간</th>
+                  <th>기간</th>
+                  <th class="num">경기</th>
+                  <th class="num">승률</th>
+                  <th class="num">시작 μ</th>
+                  <th class="num">종료 μ</th>
+                  <th class="num">실제 μ 변동</th>
+                </tr>
+              </thead>
+              <tbody id="periodChunksBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =========================================================
+         Tab 3: Leo Cheatsheet
+         ========================================================= -->
+    <section id="tab-cheatsheet" class="tab-panel">
+      <div class="two-col-grid">
+        <div class="panel-card">
+          <div class="card-head">
+            <h2>선자세 확정 딜캐 (10F ~ 15F)</h2>
+            <span class="card-sub">can_punish = True &amp; standing</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>발동</th>
+                  <th>커맨드</th>
+                  <th>기술명</th>
+                  <th>1타</th>
+                  <th class="num">사거리</th>
+                  <th class="num">히트</th>
+                </tr>
+              </thead>
+              <tbody id="standingPunishersBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="panel-card">
+          <div class="card-head">
+            <h2>기상 확정 딜캐 (11F ~ 15F)</h2>
+            <span class="card-sub">하단 가드·강제 앉음 후 반격</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>발동</th>
+                  <th>커맨드</th>
+                  <th>기술명</th>
+                  <th>1타</th>
+                  <th class="num">사거리</th>
+                  <th class="num">가드 / 히트</th>
+                </tr>
+              </thead>
+              <tbody id="wsPunishersBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel-card">
+        <div class="card-head">
+          <h2>레오 주력기 23종 전체 프레임 DB</h2>
+          <span id="leoMetaSpan" class="card-sub"></span>
+        </div>
+        <div class="filter-bar">
+          <div id="leoStanceFilter" class="pill-row">
+            <button type="button" class="pill-btn active" data-filter="all">전체 (23)</button>
+            <button type="button" class="pill-btn" data-filter="punish">확정 딜캐기</button>
+            <button type="button" class="pill-btn" data-filter="tracking">CW/CCW 추적기</button>
+            <button type="button" class="pill-btn" data-filter="low">하단</button>
+          </div>
+          <div class="filter-right">
+            <select id="leoDiffSelect" class="select-input" aria-label="최대 실행 난이도">
+              <option value="5" selected>전체 난이도 (1~5)</option>
+              <option value="3">실전 권장 (1~3)</option>
+              <option value="1">초간단 (1)</option>
+            </select>
+            <input id="leoSearchInput" type="search" class="search-input" placeholder="커맨드, 기술명, 비고 검색..." />
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>커맨드</th>
+                <th>기술명</th>
+                <th>자세</th>
+                <th class="num">발동</th>
+                <th>1타</th>
+                <th class="num">가드</th>
+                <th class="num">히트 / CH</th>
+                <th class="num">사거리</th>
+                <th>CW / CCW 추적</th>
+                <th>비고</th>
+              </tr>
+            </thead>
+            <tbody id="leoAllMovesBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- =========================================================
+         Tab 4: Replay Demo / Phase 2 Preview
+         ========================================================= -->
+    <section id="tab-replay" class="tab-panel">
+      <div class="notice-banner" id="replayBanner">
+        현재 데모 데이터 표시 중 — PC판 메모리 로거 연동 시 실전 리플레이 표시 예정
+      </div>
+
+      <div id="replayOverviewGrid" class="kpi-grid"></div>
+
+      <div class="two-col-grid">
+        <div class="panel-card">
+          <div class="card-head">
+            <h2>유리 프레임 (+1 ~ +9) 기능군별 기대값 (eDMG)</h2>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>전술 기능군</th>
+                  <th class="num">횟수</th>
+                  <th class="num">선택 비율</th>
+                  <th class="num">성공률</th>
+                  <th class="num">평균 eDMG</th>
+                </tr>
+              </thead>
+              <tbody id="replayEvBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="panel-card">
+          <div class="card-head">
+            <h2>확정 딜레이 캐치 누락 탐지</h2>
+            <span id="replayPunishExcluded" class="card-sub"></span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>매치 / 프레임</th>
+                  <th>자세</th>
+                  <th class="num">상대 불리</th>
+                  <th>입력 기술</th>
+                  <th>추천 딜캐</th>
+                </tr>
+              </thead>
+              <tbody id="replayPunishBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="two-col-grid">
+        <div class="panel-card">
+          <div class="card-head">
+            <h2>리즈닝 감사 (Reasoning Audit 경고)</h2>
+            <span id="replayVerdictDist" class="card-sub"></span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>매치 / 프레임</th>
+                  <th class="num">유/불리</th>
+                  <th>기술</th>
+                  <th>판정</th>
+                  <th>추론 의도</th>
+                </tr>
+              </thead>
+              <tbody id="replayReasoningBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="panel-card">
+          <div class="card-head">
+            <h2>데스 매치 패턴 적응 (초반 vs 후반)</h2>
+            <span id="replayAdaptationMeta" class="card-sub"></span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>기능군</th>
+                  <th class="num">초반 성공률</th>
+                  <th class="num">후반 성공률</th>
+                  <th class="num">증감</th>
+                  <th>상태</th>
+                </tr>
+              </thead>
+              <tbody id="replayAdaptationBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel-card">
+        <div class="card-head">
+          <h2>최근 반응 기반 역파훼 추천</h2>
+          <span id="replayCounterStrategy" class="card-sub"></span>
+        </div>
+        <p id="replayCounterReason" class="meta-muted"></p>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>커맨드</th>
+                <th>기술명</th>
+                <th class="num">발동</th>
+                <th>판정</th>
+                <th class="num">가드</th>
+                <th class="num">히트</th>
+                <th>비고</th>
+              </tr>
+            </thead>
+            <tbody id="replayCounterBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
