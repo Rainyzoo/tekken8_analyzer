@@ -50,11 +50,26 @@ def calculate_advantage_ev(
     return results
 
 
-def detect_missed_punishes(
-    events: list[dict[str, Any]], moves_map: dict[int, dict[str, Any]]
-) -> list[dict[str, Any]]:
-    """Detect missed or too-slow punishes when guarding moves at -10 or worse."""
-    missed: list[dict[str, Any]] = []
+STRING_LOSS_OUTCOMES = {
+    "opp_counter",
+    "whiff_punished",
+    "interrupted",
+    "punished",
+    "hit_by_opp",
+    "countered",
+}
+BLOCKED_SURVIVED_OUTCOMES = {"blocked", "blocked_minus", "blocked_plus", "blocked_safe"}
+
+
+def evaluate_punish_opportunities(
+    events: list[dict[str, Any]],
+    moves_map: dict[int, dict[str, Any]],
+    reach_margin: float = 0.15,
+) -> dict[str, Any]:
+    """Classify missed punishes into confirmed_misses, borderline_misses, and pushback_safe."""
+    confirmed_misses: list[dict[str, Any]] = []
+    borderline_misses: list[dict[str, Any]] = []
+    pushback_safe: list[dict[str, Any]] = []
 
     sorted_moves = sorted(
         moves_map.values(),
@@ -68,79 +83,133 @@ def detect_missed_punishes(
 
         opp_adv_int = int(opp_adv)
         punish_window = abs(opp_adv_int)
+
+        move_id = event.get("p1_move_id")
+        if move_id is None:
+            reason = "no_punish_attempted"
+            used_startup: int | None = None
+        else:
+            move = moves_map.get(move_id)
+            if move is None or int(move["startup"]) <= punish_window:
+                continue
+            reason = "startup_too_slow"
+            used_startup = int(move["startup"])
+
         guard_stance = str(event.get("guard_stance") or "standing").lower()
         required_stance = "ws" if guard_stance == "crouching" else "standing"
+        opp_crouching = bool(event.get("opp_recover_crouching", False))
 
-        recommended_moves = [
-            str(m["command"])
+        eligible_moves = [
+            m
             for m in sorted_moves
             if int(m.get("startup", 999)) <= punish_window
             and m.get("can_punish", True) is True
             and str(m.get("stance", "standing")).lower() == required_stance
-        ]
-
-        move_id = event.get("p1_move_id")
-        if move_id is None:
-            missed.append(
-                {
-                    "turn_id": event.get("turn_id"),
-                    "match_id": event.get("match_id"),
-                    "start_frame": event.get("start_frame"),
-                    "guard_stance": guard_stance,
-                    "opp_last_block_adv": opp_adv_int,
-                    "punish_window": punish_window,
-                    "p1_move_id": None,
-                    "used_startup": None,
-                    "reason": "no_punish_attempted",
-                    "detail": (
-                        f"{guard_stance} 가드 후 상대 불리 {opp_adv_int}F"
-                        f"(딜캐 가능 {punish_window}F) 상황에서 반격 기술을 입력하지 않았습니다."
-                    ),
-                    "recommended_moves": recommended_moves,
-                }
+            and (
+                not opp_crouching
+                or str(m.get("first_hit_level") or m.get("hit_level") or "mid").lower() != "high"
             )
+        ]
+        if not eligible_moves:
             continue
 
-        move = moves_map.get(move_id)
-        if move is not None and int(move["startup"]) > punish_window:
-            used_startup = int(move["startup"])
-            missed.append(
-                {
-                    "turn_id": event.get("turn_id"),
-                    "match_id": event.get("match_id"),
-                    "start_frame": event.get("start_frame"),
-                    "guard_stance": guard_stance,
-                    "opp_last_block_adv": opp_adv_int,
-                    "punish_window": punish_window,
-                    "p1_move_id": move_id,
-                    "used_startup": used_startup,
-                    "reason": "startup_too_slow",
-                    "detail": (
-                        f"{guard_stance} 가드 후 상대 불리 {opp_adv_int}F 상황에서 발동 {used_startup}F 기술"
-                        f"({move.get('command')})을 사용해 확정 딜캐({punish_window}F)를 놓쳤습니다."
-                    ),
-                    "recommended_moves": recommended_moves,
-                }
+        event_dist_raw = event.get("distance")
+        event_dist = float(event_dist_raw) if event_dist_raw is not None else None
+
+        confirmed_moves: list[dict[str, Any]] = []
+        borderline_moves: list[dict[str, Any]] = []
+        for m in eligible_moves:
+            reach_raw = m.get("max_reach")
+            if event_dist is None or reach_raw is None:
+                confirmed_moves.append(m)
+            else:
+                reach = float(reach_raw)
+                if event_dist <= reach - reach_margin + 1e-9:
+                    confirmed_moves.append(m)
+                elif event_dist <= reach + reach_margin + 1e-9:
+                    borderline_moves.append(m)
+
+        if confirmed_moves:
+            range_status = "confirmed_miss"
+            recommended_moves = [str(m["command"]) for m in confirmed_moves]
+            target_bucket = confirmed_misses
+        elif borderline_moves:
+            range_status = "borderline_range"
+            recommended_moves = [str(m["command"]) for m in borderline_moves]
+            target_bucket = borderline_misses
+        else:
+            range_status = "pushback_safe"
+            recommended_moves = []
+            target_bucket = pushback_safe
+
+        if reason == "no_punish_attempted":
+            detail = (
+                f"{guard_stance} 가드 후 상대 불리 {opp_adv_int}F"
+                f"(딜캐 가능 {punish_window}F) 상황에서 반격 기술을 입력하지 않았습니다."
+            )
+        else:
+            used_cmd = moves_map[move_id].get("command") if move_id is not None else "?"
+            detail = (
+                f"{guard_stance} 가드 후 상대 불리 {opp_adv_int}F 상황에서 발동 {used_startup}F 기술"
+                f"({used_cmd})을 사용해 확정 딜캐({punish_window}F)를 놓쳤습니다."
             )
 
-    return missed
+        target_bucket.append(
+            {
+                "turn_id": event.get("turn_id"),
+                "match_id": event.get("match_id"),
+                "start_frame": event.get("start_frame"),
+                "guard_stance": guard_stance,
+                "opp_recover_crouching": opp_crouching,
+                "distance": event_dist,
+                "range_status": range_status,
+                "opp_last_block_adv": opp_adv_int,
+                "punish_window": punish_window,
+                "p1_move_id": move_id,
+                "used_startup": used_startup,
+                "reason": reason,
+                "detail": detail,
+                "recommended_moves": recommended_moves,
+            }
+        )
+
+    return {
+        "confirmed_misses": confirmed_misses,
+        "borderline_misses": borderline_misses,
+        "pushback_safe": pushback_safe,
+    }
+
+
+def detect_missed_punishes(
+    events: list[dict[str, Any]],
+    moves_map: dict[int, dict[str, Any]],
+    reach_margin: float = 0.15,
+) -> list[dict[str, Any]]:
+    """Detect missed or too-slow punishes within punish reach (excluding pushback_safe)."""
+    evaluated = evaluate_punish_opportunities(
+        events, moves_map, reach_margin=reach_margin
+    )
+    return evaluated["confirmed_misses"] + evaluated["borderline_misses"]
 
 
 def audit_reasoning(
     events: list[dict[str, Any]], moves_map: dict[int, dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """Audit each turn's tactical intent and decision quality without mutating inputs."""
+    """Audit each turn's tactical intent and decision quality using context and outcome."""
     audited: list[dict[str, Any]] = []
     streaks: dict[Any, tuple[int | None, int]] = {}
+    string_loss_streaks: dict[Any, int] = defaultdict(int)
 
     for event in events:
         entry = dict(event)
         match_id = entry.get("match_id")
         action_type = entry.get("p1_action_type")
+        action_context = str(entry.get("action_context") or "neutral")
         move_id = entry.get("p1_move_id")
         frame_adv = entry.get("frame_adv")
         distance = entry.get("distance")
-        outcome = entry.get("outcome")
+        outcome = str(entry.get("outcome") or "none")
+        net_damage = int(entry.get("net_damage") or 0)
         opp_step_dir = entry.get("opp_step_dir")
         opp_last_block_adv = entry.get("opp_last_block_adv")
 
@@ -158,17 +227,50 @@ def audit_reasoning(
             streak = 0
             streaks[match_id] = (None, 0)
 
+        is_reversal = bool(
+            move is not None
+            and (
+                move.get("is_power_crush")
+                or move.get("is_evasive_or_parry")
+                or move.get("is_evasive")
+            )
+        )
+
         if streak >= 3:
             verdict = "autopilot_repeat"
             intent = "autopilot_habit"
+        elif is_attack and action_context in ("string_extension", "stance_followup"):
+            is_string_loss = (outcome in STRING_LOSS_OUTCOMES) or (net_damage < 0)
+            if is_string_loss:
+                string_loss_streaks[match_id] += 1
+                if string_loss_streaks[match_id] >= 2:
+                    verdict = "string_risk"
+                    intent = "repeated_string_loss"
+                else:
+                    verdict = "valid_read"
+                    intent = f"{action_context}_pressure"
+            else:
+                string_loss_streaks[match_id] = 0
+                verdict = "valid_read"
+                intent = f"{action_context}_pressure"
         elif (
             is_attack
+            and action_context == "neutral"
             and frame_adv is not None
-            and int(frame_adv) <= -4
-            and bucket != "evasive_armor"
+            and int(frame_adv) <= -3
         ):
-            verdict = "unjustified_risk"
-            intent = "disadvantage_mash"
+            if is_reversal:
+                verdict = "calculated_gamble"
+                intent = "armor_or_evasive_read"
+            elif outcome in ("hit", "counter"):
+                verdict = "interrupt_success"
+                intent = "disadvantage_interrupt"
+            elif outcome in BLOCKED_SURVIVED_OUTCOMES and net_damage >= 0:
+                verdict = "risky_unpunished"
+                intent = "disadvantage_mash_blocked"
+            else:
+                verdict = "unjustified_risk"
+                intent = "disadvantage_mash"
         elif (
             is_attack
             and distance is not None
@@ -194,11 +296,7 @@ def audit_reasoning(
                     and int(move["startup"]) <= abs(int(opp_last_block_adv))
                 ):
                     intent = "block_punish"
-                elif (
-                    frame_adv is not None
-                    and int(frame_adv) <= -4
-                    and bucket == "evasive_armor"
-                ):
+                elif is_reversal and frame_adv is not None and int(frame_adv) <= -3:
                     intent = "armor_or_evasive_read"
                 elif (
                     opp_step_dir in ("cw", "ccw")

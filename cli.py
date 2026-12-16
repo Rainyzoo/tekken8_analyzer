@@ -38,6 +38,7 @@ from parser.turn_extractor import (
     FLAG_ATTACK,
     FLAG_BLOCKSTUN,
     FLAG_COUNTER,
+    FLAG_CROUCH,
     FLAG_GUARD,
     FLAG_HITSTUN,
     FLAG_NONE,
@@ -119,6 +120,7 @@ def _emit_p1_attack(
     distance: float = 1.6,
     add_dup_and_hitstop: bool = False,
     leave_recovery_open: bool = False,
+    emit_trailing_idle: bool = True,
 ) -> tuple[int, int, int]:
     """Append a realistic 60fps P1 attack sequence and return (next_cursor, p1_hp, p2_hp)."""
     # Startup phase (keep compact 2 frames for readability while preserving exact frame_num order)
@@ -238,7 +240,7 @@ def _emit_p1_attack(
             )
         )
         cursor += 1
-    else:
+    elif emit_trailing_idle:
         frames.append(
             _make_frame(
                 match_id,
@@ -269,11 +271,15 @@ def _emit_p1_guard_blockstun(
     follow_up_punish_move_id: int | None = None,
     follow_up_startup: int = 0,
     follow_up_dmg: int = 0,
+    block_distance: float = 1.6,
+    exit_distance: float | None = None,
+    opp_recover_crouching: bool = False,
 ) -> tuple[int, int, int]:
     """Emit P1 guarding an opponent move at opp_on_block (e.g. -13), optionally punishing."""
     opp_minus = abs(opp_on_block)
     p1_rem = 12
     p2_rem = 12 + opp_minus
+    resolved_exit_dist = exit_distance if exit_distance is not None else block_distance
 
     frames.append(
         _make_frame(
@@ -287,6 +293,7 @@ def _emit_p1_guard_blockstun(
             p2_flags=FLAG_ATTACK,
             p1_hp=p1_hp,
             p2_hp=p2_hp,
+            distance=block_distance,
         )
     )
     cursor += 1
@@ -302,13 +309,32 @@ def _emit_p1_guard_blockstun(
             p2_flags=FLAG_ATTACK,
             p1_hp=p1_hp,
             p2_hp=p2_hp,
+            distance=block_distance,
         )
     )
     cursor += 1
 
     if follow_up_punish_move_id is None:
+        frames.append(
+            _make_frame(
+                match_id,
+                cursor,
+                p1_move_id=None,
+                p2_move_id=None,
+                p1_rem=0,
+                p2_rem=opp_minus,
+                p1_flags=FLAG_NONE,
+                p2_flags=FLAG_CROUCH if opp_recover_crouching else FLAG_NONE,
+                p1_hp=p1_hp,
+                p2_hp=p2_hp,
+                distance=resolved_exit_dist,
+            )
+        )
+        cursor += 1
         # P1 fails to punish; opponent recovers to 0
-        cursor = _emit_neutral_gap(frames, match_id, cursor, 16, p1_hp, p2_hp)
+        cursor = _emit_neutral_gap(
+            frames, match_id, cursor, 16, p1_hp, p2_hp, distance=resolved_exit_dist
+        )
         return cursor, p1_hp, p2_hp
 
     # P1 exits blockstun with p2 still recovering for opp_minus frames and attempts punish
@@ -325,6 +351,7 @@ def _emit_p1_guard_blockstun(
         outcome=outcome,
         dmg=follow_up_dmg,
         adv_on_end=adv_end,
+        distance=resolved_exit_dist,
     )
 
 
@@ -379,7 +406,7 @@ def build_demo_deathmatch_frames() -> list[tuple[dict[str, Any], list[dict[str, 
                 cursor = _emit_neutral_gap(frames, match_id, cursor, 16, p1_hp, p2_hp)
 
             if idx == 2:
-                # Guarded -13 move without punishing -> missed punish
+                # 1) Guarded -13 move in close range (1.60) without punishing -> confirmed missed punish
                 cursor, p1_hp, p2_hp = _emit_p1_guard_blockstun(
                     frames,
                     match_id,
@@ -389,9 +416,24 @@ def build_demo_deathmatch_frames() -> list[tuple[dict[str, Any], list[dict[str, 
                     opp_move_id=901,
                     opp_on_block=-13,
                     follow_up_punish_move_id=None,
+                    block_distance=1.55,
+                    exit_distance=1.60,
+                )
+                # 2) Guarded -13 move with heavy pushback (exit distance=2.85) -> pushback_safe (excluded from false-positive warnings)
+                cursor, p1_hp, p2_hp = _emit_p1_guard_blockstun(
+                    frames,
+                    match_id,
+                    cursor,
+                    p1_hp,
+                    p2_hp,
+                    opp_move_id=903,
+                    opp_on_block=-13,
+                    follow_up_punish_move_id=None,
+                    block_distance=1.50,
+                    exit_distance=2.85,
                 )
             elif idx == 3:
-                # Blocked -5 move followed by reckless df+1 mash -> unjustified_risk
+                # 1) Blocked -5 move followed by reckless df+1 mash -> unjustified_risk
                 cursor, p1_hp, p2_hp = _emit_p1_attack(
                     frames,
                     match_id,
@@ -415,6 +457,61 @@ def build_demo_deathmatch_frames() -> list[tuple[dict[str, Any], list[dict[str, 
                     outcome="punished",
                     dmg=24,
                     adv_on_end=0,
+                )
+                cursor = _emit_neutral_gap(frames, match_id, cursor, 16, p1_hp, p2_hp)
+
+                # 2) Blocked -5 move (ff+2) followed by Power Crush 1+2 (115) -> calculated_gamble (not unjustified_risk)
+                cursor, p1_hp, p2_hp = _emit_p1_attack(
+                    frames,
+                    match_id,
+                    cursor,
+                    p1_hp,
+                    p2_hp,
+                    move_id=110,  # ff+2
+                    startup=14,
+                    outcome="blocked_safe",
+                    dmg=0,
+                    adv_on_end=-5,
+                )
+                cursor, p1_hp, p2_hp = _emit_p1_attack(
+                    frames,
+                    match_id,
+                    cursor,
+                    p1_hp,
+                    p2_hp,
+                    move_id=115,  # 1+2 Power Crush
+                    startup=22,
+                    outcome="hit",
+                    dmg=25,
+                    adv_on_end=11,
+                )
+                cursor = _emit_neutral_gap(frames, match_id, cursor, 16, p1_hp, p2_hp)
+
+                # 3) Direct string extension without idle frames: 1,2 (-3) -> b+1,4 -> action_context='string_extension' -> valid_read
+                cursor, p1_hp, p2_hp = _emit_p1_attack(
+                    frames,
+                    match_id,
+                    cursor,
+                    p1_hp,
+                    p2_hp,
+                    move_id=101,
+                    startup=10,
+                    outcome="blocked_safe",
+                    dmg=0,
+                    adv_on_end=-3,
+                    emit_trailing_idle=False,
+                )
+                cursor, p1_hp, p2_hp = _emit_p1_attack(
+                    frames,
+                    match_id,
+                    cursor,
+                    p1_hp,
+                    p2_hp,
+                    move_id=109,
+                    startup=18,
+                    outcome="blocked_plus",
+                    dmg=0,
+                    adv_on_end=9,
                 )
                 cursor = _emit_neutral_gap(frames, match_id, cursor, 16, p1_hp, p2_hp)
 

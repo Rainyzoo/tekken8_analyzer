@@ -5,6 +5,7 @@ from analyzer.core_engine import (
     audit_reasoning,
     calculate_advantage_ev,
     detect_missed_punishes,
+    evaluate_punish_opportunities,
 )
 from analyzer.deathmatch_analyzer import (
     analyze_adaptation,
@@ -26,6 +27,7 @@ __all__ = [
     "audit_reasoning",
     "calculate_advantage_ev",
     "detect_missed_punishes",
+    "evaluate_punish_opportunities",
     "generate_match_report",
     "generate_matchup_report",
     "generate_static_leo_cheatsheet",

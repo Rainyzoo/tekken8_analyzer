@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS turn_events (
     p1_move_id INTEGER,
     p1_action_type TEXT CHECK (p1_action_type IN ('attack', 'sidestep', 'guard')),
     guard_stance TEXT DEFAULT 'standing' CHECK (guard_stance IN ('standing', 'crouching')),
+    action_context TEXT DEFAULT 'neutral' CHECK (action_context IN ('neutral', 'string_extension', 'stance_followup')),
+    opp_recover_crouching INTEGER DEFAULT 0,
     p1_step_dir TEXT CHECK (p1_step_dir IN ('cw', 'ccw', 'none')),
     opp_step_dir TEXT CHECK (opp_step_dir IN ('cw', 'ccw', 'none')),
     outcome TEXT CHECK (outcome IN ('hit', 'counter', 'blocked_plus', 'blocked_safe', 'punished', 'whiffed', 'none')),

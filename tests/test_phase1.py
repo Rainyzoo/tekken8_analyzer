@@ -111,6 +111,8 @@ def test_init_db_creates_tables_and_columns(tmp_path: Path) -> None:
             "outcome",
             "net_damage",
             "opp_last_block_adv",
+            "action_context",
+            "opp_recover_crouching",
             "inferred_intent",
             "reasoning_verdict",
         }
@@ -259,6 +261,7 @@ def test_leo_moves_json_completeness_and_schema() -> None:
         "can_punish": bool,
         "startup": int,
         "hit_level": str,
+        "first_hit_level": str,
         "on_block": int,
         "on_hit": int,
         "on_hit_raw": str,
@@ -266,12 +269,14 @@ def test_leo_moves_json_completeness_and_schema() -> None:
         "on_ch_raw": str,
         "is_homing": bool,
         "is_power_crush": bool,
+        "is_evasive_or_parry": bool,
         "tracks_cw": bool,
         "tracks_ccw": bool,
         "tracking_source": str,
         "weak_to_cw": bool,
         "weak_to_ccw": bool,
         "execution_difficulty": int,
+        "reach_source": str,
         "notes": str,
     }
 
@@ -284,7 +289,20 @@ def test_leo_moves_json_completeness_and_schema() -> None:
                 assert type(move[field]) is int
             else:
                 assert isinstance(move[field], expected_type)
+        assert "parent_command" in move
+        assert move["parent_command"] is None or isinstance(move["parent_command"], str)
+        assert "max_reach" in move
+        assert move["max_reach"] is None or (
+            isinstance(move["max_reach"], (int, float)) and not isinstance(move["max_reach"], bool)
+        )
         assert move["hit_level"] in {"high", "mid", "low"}
+        assert move["first_hit_level"] in {"high", "mid", "low"}
+        assert move["reach_source"] in {
+            "wavu_wiki_parent",
+            "wavu_wiki",
+            "manual_override",
+            "unknown",
+        }
         assert 1 <= move["execution_difficulty"] <= 5
         assert move["move_id"] not in seen_ids
         seen_ids.add(move["move_id"])
@@ -665,7 +683,7 @@ def test_audit_reasoning_unjustified_risk_autopilot_and_valid_read(
     assert audited[0]["reasoning_verdict"] == "unjustified_risk"
     assert audited[0]["inferred_intent"] == "disadvantage_mash"
 
-    assert audited[1]["reasoning_verdict"] == "valid_read"
+    assert audited[1]["reasoning_verdict"] == "calculated_gamble"
     assert audited[1]["inferred_intent"] == "armor_or_evasive_read"
 
     assert audited[2]["reasoning_verdict"] == "unjustified_risk"

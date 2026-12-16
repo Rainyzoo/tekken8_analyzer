@@ -36,6 +36,10 @@ WAVU_TRACKING_THRESHOLD = 11
 TRACKED_DIFF_FIELDS = (
     "startup",
     "hit_level",
+    "first_hit_level",
+    "parent_command",
+    "max_reach",
+    "reach_source",
     "on_block",
     "on_hit",
     "on_ch",
@@ -46,6 +50,7 @@ TRACKED_DIFF_FIELDS = (
     "is_homing",
     "is_power_crush",
     "is_evasive",
+    "is_evasive_or_parry",
     "tracks_cw",
     "tracks_ccw",
     "tracking_source",
@@ -144,11 +149,49 @@ def parse_hit_level(raw_target: str | None, fallback: str = "high") -> str:
     last = tokens[-1]
     if last.startswith("sl") or last.startswith("l"):
         return "low"
-    if last.startswith("m"):
+    if last.startswith("sm") or last.startswith("m"):
         return "mid"
     if last.startswith("h"):
         return "high"
     return fallback
+
+
+def parse_first_hit_level(raw_target: str | None, fallback: str = "high") -> str:
+    """Resolve first-hit level ('high', 'mid', 'low') from Tekken hit level notation."""
+    cleaned = _non_null(raw_target)
+    if not cleaned:
+        return fallback
+    tokens = [tok.strip().lower() for tok in cleaned.split(",") if tok.strip()]
+    if not tokens:
+        return fallback
+    first = tokens[0]
+    if first.startswith("sl") or first.startswith("l"):
+        return "low"
+    if first.startswith("sm") or first.startswith("m"):
+        return "mid"
+    if first.startswith("h"):
+        return "high"
+    return fallback
+
+
+def parse_reach(raw_reach: str | None) -> float | None:
+    """Parse Wavu Wiki reach field (e.g. '2.17') into float, ignoring empty/'∞'."""
+    cleaned = clean_frame_raw(raw_reach)
+    if not cleaned or "∞" in cleaned or "inf" in cleaned.lower():
+        return None
+    match = re.search(r"\d+(?:\.\d+)?", cleaned)
+    return round(float(match.group(0)), 2) if match else None
+
+
+def strip_char_prefix(move_id_str: str | None) -> str | None:
+    """Strip '<Char>-' prefix from Cargo move ID (e.g. 'Leo-uf+1' -> 'uf+1')."""
+    cleaned = _non_null(move_id_str)
+    if not cleaned:
+        return None
+    match = re.match(r"^([A-Za-z0-9_ ]+)-(.+)$", cleaned)
+    if match and not any(ch in match.group(1) for ch in "+,."):
+        return match.group(2).strip() or None
+    return cleaned
 
 
 def detect_flags(
@@ -173,6 +216,25 @@ def detect_flags(
     return is_homing, is_power_crush, is_evasive
 
 
+def detect_evasive_or_parry(
+    notes: str,
+    crush: str = "",
+    tags: dict[str, Any] | None = None,
+    *,
+    is_evasive: bool = False,
+) -> bool:
+    """Detect intentional reversal/evasion tools (parry, low-crush jump status, BOK evasion)."""
+    notes_lower = notes.lower()
+    crush_lower = _non_null(crush).lower()
+    tag_map = tags or {}
+    return bool(
+        is_evasive
+        or re.search(r"\bjs\d", crush_lower)
+        or "js" in tag_map
+        or "bok" in notes_lower
+    )
+
+
 def parse_wavu_cargo_json(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Parse Wavu Wiki Cargo API JSON response into normalized source move dicts."""
     raw_rows = [item["title"] for item in payload.get("cargoquery", []) if "title" in item]
@@ -186,7 +248,7 @@ def parse_wavu_cargo_json(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
         if not move_id_str:
             continue
 
-        # Walk parent chain (root -> leaf) to resolve 1st-hit startup and full hit levels.
+        # Walk parent chain (root -> leaf) to resolve 1st-hit startup, target levels, and parent reach.
         chain: list[dict[str, Any]] = []
         visited: set[str] = set()
         curr: dict[str, Any] | None = row
@@ -216,6 +278,23 @@ def parse_wavu_cargo_json(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
             if move_id_str.lower().startswith("leo-")
             else _non_null(row.get("input")) or move_id_str
         )
+        parent_command = strip_char_prefix(row.get("parent"))
+
+        # Reach resolution priority: parent/ancestor Wavu Wiki reach -> self Wavu Wiki reach
+        max_reach_wavu: float | None = None
+        reach_source_wavu: str | None = None
+        for ancestor in chain[:-1]:
+            ancestor_reach = parse_reach(ancestor.get("reach"))
+            if ancestor_reach is not None:
+                max_reach_wavu = ancestor_reach
+                reach_source_wavu = "wavu_wiki_parent"
+                break
+        if max_reach_wavu is None:
+            self_reach = parse_reach(row.get("reach"))
+            if self_reach is not None:
+                max_reach_wavu = self_reach
+                reach_source_wavu = "wavu_wiki"
+
         crush_raw = _non_null(row.get("crush"))
         startup = parse_first_int(root_startup_raw)
         if startup is None:
@@ -223,6 +302,7 @@ def parse_wavu_cargo_json(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
         full_target = ",".join(target_parts)
         hit_level = parse_hit_level(full_target, fallback="")
+        first_hit_level = parse_first_hit_level(full_target, fallback="")
         on_block = parse_first_int(row.get("block"))
         on_hit_raw = clean_frame_raw(row.get("hit"))
         on_ch_raw = clean_frame_raw(row.get("ch"))
@@ -237,11 +317,18 @@ def parse_wavu_cargo_json(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
         notes = clean_notes(row.get("notes"))
         is_homing, is_power_crush, is_evasive = detect_flags(notes, crush=crush_raw)
+        is_evasive_or_parry = detect_evasive_or_parry(
+            notes, crush=crush_raw, is_evasive=is_evasive
+        )
 
         entry = {
             "command": command,
+            "parent_command": parent_command,
             "startup": startup,
             "hit_level": hit_level,
+            "first_hit_level": first_hit_level,
+            "max_reach_wavu": max_reach_wavu,
+            "reach_source_wavu": reach_source_wavu,
             "on_block": on_block,
             "on_hit": on_hit,
             "on_ch": on_ch,
@@ -252,6 +339,7 @@ def parse_wavu_cargo_json(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "is_homing": is_homing,
             "is_power_crush": is_power_crush,
             "is_evasive": is_evasive,
+            "is_evasive_or_parry": is_evasive_or_parry,
             "notes": notes,
         }
         parsed[normalize_command(command)] = entry
@@ -269,6 +357,7 @@ class _WavuMoveHTMLParser(HTMLParser):
         "movedata-target": "target",
         "movedata-startupRoot": "startup_root",
         "movedata-startup": "startup",
+        "movedata-reach": "reach",
         "movedata-block": "block",
         "movedata-hit": "hit",
         "movedata-ch": "ch",
@@ -370,6 +459,9 @@ def parse_wavu_html(html_text: str) -> dict[str, dict[str, Any]]:
 
         full_target = f"{raw.get('target_lead', '')},{raw.get('target', '')}"
         hit_level = parse_hit_level(full_target, fallback="")
+        first_hit_level = parse_first_hit_level(full_target, fallback="")
+        self_reach = parse_reach(raw.get("reach"))
+        reach_source_wavu = "wavu_wiki" if self_reach is not None else None
         on_block = parse_first_int(raw.get("block"))
         on_hit_raw = clean_frame_raw(raw.get("hit"))
         on_ch_raw = clean_frame_raw(raw.get("ch"))
@@ -384,11 +476,18 @@ def parse_wavu_html(html_text: str) -> dict[str, dict[str, Any]]:
 
         notes = clean_notes(raw.get("notes"))
         is_homing, is_power_crush, is_evasive = detect_flags(notes, crush=crush_raw)
+        is_evasive_or_parry = detect_evasive_or_parry(
+            notes, crush=crush_raw, is_evasive=is_evasive
+        )
 
         entry = {
             "command": command,
+            "parent_command": None,
             "startup": startup,
             "hit_level": hit_level,
+            "first_hit_level": first_hit_level,
+            "max_reach_wavu": self_reach,
+            "reach_source_wavu": reach_source_wavu,
             "on_block": on_block,
             "on_hit": on_hit,
             "on_ch": on_ch,
@@ -399,6 +498,7 @@ def parse_wavu_html(html_text: str) -> dict[str, dict[str, Any]]:
             "is_homing": is_homing,
             "is_power_crush": is_power_crush,
             "is_evasive": is_evasive,
+            "is_evasive_or_parry": is_evasive_or_parry,
             "notes": notes,
         }
         parsed[normalize_command(command)] = entry
@@ -416,12 +516,18 @@ def parse_tekkendocs_json(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
         tags = move.get("tags") or {}
         notes = clean_notes(move.get("notes"))
         is_homing, is_power_crush, is_evasive = detect_flags(notes, tags=tags)
+        is_evasive_or_parry = detect_evasive_or_parry(
+            notes, tags=tags, is_evasive=is_evasive
+        )
 
         startup = parse_first_int(move.get("startup"))
         if startup is None:
             startup = parse_first_int(tags.get("ps")) or 0
 
         hit_level = parse_hit_level(move.get("hitLevel"), fallback="")
+        first_hit_level = parse_first_hit_level(move.get("hitLevel"), fallback="")
+        self_reach = parse_reach(move.get("reach"))
+        reach_source_wavu = "wavu_wiki" if self_reach is not None else None
         on_block = parse_first_int(move.get("block"))
         on_hit_raw = clean_frame_raw(move.get("hit"))
         on_ch_raw = clean_frame_raw(move.get("counterHit"))
@@ -432,8 +538,12 @@ def parse_tekkendocs_json(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
         entry = {
             "command": command,
+            "parent_command": strip_char_prefix(move.get("parent")),
             "startup": startup,
             "hit_level": hit_level,
+            "first_hit_level": first_hit_level,
+            "max_reach_wavu": self_reach,
+            "reach_source_wavu": reach_source_wavu,
             "on_block": on_block,
             "on_hit": on_hit,
             "on_ch": on_ch,
@@ -444,6 +554,7 @@ def parse_tekkendocs_json(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "is_homing": is_homing,
             "is_power_crush": is_power_crush,
             "is_evasive": is_evasive,
+            "is_evasive_or_parry": is_evasive_or_parry,
             "notes": notes,
         }
         parsed[normalize_command(command)] = entry
@@ -478,7 +589,7 @@ def fetch_wavu_source(timeout: int = 15) -> tuple[dict[str, dict[str, Any]], dic
         {
             "action": "cargoquery",
             "tables": "Move",
-            "fields": "id,input,parent,name,target,startup,block,hit,ch,crush,tracksLeft,tracksRight,notes",
+            "fields": "id,input,parent,name,target,startup,reach,block,hit,ch,crush,tracksLeft,tracksRight,notes",
             "where": "id LIKE 'Leo-%'",
             "limit": "500",
             "format": "json",
@@ -639,15 +750,41 @@ def merge_moves(
         default_stance = "ws" if norm_cmd.startswith(("ws", "iws")) else "standing"
         stance = str(override.get("stance") or default_stance)
 
+        wavu_reach = src.get("max_reach_wavu")
+        if wavu_reach is not None:
+            max_reach: float | None = round(float(wavu_reach), 2)
+            reach_source = str(src.get("reach_source_wavu") or "wavu_wiki")
+        elif override.get("max_reach") is not None:
+            max_reach = round(float(override["max_reach"]), 2)
+            reach_source = "manual_override"
+        else:
+            max_reach = None
+            reach_source = "unknown"
+
+        first_hit_level = str(src.get("first_hit_level") or hit_level)
+        parent_command = src.get("parent_command") or override.get("parent_command")
+        is_evasive = bool(
+            src.get("is_evasive", False) or override.get("is_evasive", False)
+        )
+        is_evasive_or_parry = bool(
+            is_evasive
+            or src.get("is_evasive_or_parry", False)
+            or override.get("is_evasive_or_parry", False)
+        )
+
         merged.append(
             {
                 "move_id": int(override["move_id"]),
                 "name": str(override["name"]),
                 "command": str(override["command"]),
+                "parent_command": parent_command,
                 "stance": stance,
                 "can_punish": bool(override.get("can_punish", False)),
                 "startup": int(src["startup"]),
                 "hit_level": str(hit_level),
+                "first_hit_level": first_hit_level,
+                "max_reach": max_reach,
+                "reach_source": reach_source,
                 "on_block": on_block,
                 "on_hit": on_hit,
                 "on_ch": on_ch,
@@ -655,9 +792,8 @@ def merge_moves(
                 "on_ch_raw": str(src.get("on_ch_raw", "")),
                 "is_homing": is_homing,
                 "is_power_crush": bool(src.get("is_power_crush", False)),
-                "is_evasive": bool(
-                    src.get("is_evasive", False) or override.get("is_evasive", False)
-                ),
+                "is_evasive": is_evasive,
+                "is_evasive_or_parry": is_evasive_or_parry,
                 "tracks_cw": tracks_cw,
                 "tracks_ccw": tracks_ccw,
                 "weak_to_cw": weak_to_cw,

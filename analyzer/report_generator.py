@@ -9,7 +9,7 @@ from typing import Any
 from analyzer.core_engine import (
     audit_reasoning,
     calculate_advantage_ev,
-    detect_missed_punishes,
+    evaluate_punish_opportunities,
 )
 from analyzer.deathmatch_analyzer import (
     analyze_adaptation,
@@ -292,7 +292,10 @@ def generate_match_report(
 ) -> str:
     """Combine core engine and deathmatch analytics into a structured Markdown report."""
     adv_ev = calculate_advantage_ev(events, moves_map)
-    missed_punishes = detect_missed_punishes(events, moves_map)
+    punish_eval = evaluate_punish_opportunities(events, moves_map)
+    confirmed_misses = punish_eval["confirmed_misses"]
+    borderline_cnt = len(punish_eval["borderline_misses"])
+    pushback_cnt = len(punish_eval["pushback_safe"])
     audited = audit_reasoning(events, moves_map)
 
     if match_turns_list is None:
@@ -310,15 +313,22 @@ def generate_match_report(
     total_net_dmg = sum(int(e.get("net_damage") or 0) for e in events)
     verdict_counts = Counter(e.get("reasoning_verdict") for e in audited)
 
+    verdict_parts = [
+        f"`valid_read` {verdict_counts.get('valid_read', 0)}회",
+        f"`unjustified_risk` {verdict_counts.get('unjustified_risk', 0)}회",
+        f"`autopilot_repeat` {verdict_counts.get('autopilot_repeat', 0)}회",
+        f"`string_risk` {verdict_counts.get('string_risk', 0)}회",
+    ]
+    for extra_verdict in ("calculated_gamble", "interrupt_success", "risky_unpunished"):
+        cnt = verdict_counts.get(extra_verdict, 0)
+        if cnt > 0:
+            verdict_parts.append(f"`{extra_verdict}` {cnt}회")
+
     lines: list[str] = [
         "# 철권 8 레오(Leo) 리플레이 분석 리포트",
         "",
         f"- **분석 매치 수:** {total_matches}판 | **총 교전 턴 수:** {total_turns}턴 | **누적 순대미지:** {total_net_dmg:+d}",
-        (
-            f"- **리즈닝 판정 분포:** `valid_read` {verdict_counts.get('valid_read', 0)}회 / "
-            f"`unjustified_risk` {verdict_counts.get('unjustified_risk', 0)}회 / "
-            f"`autopilot_repeat` {verdict_counts.get('autopilot_repeat', 0)}회"
-        ),
+        f"- **리즈닝 판정 분포:** {' / '.join(verdict_parts)}",
         "",
         "## 1. 유리 프레임(+1~+9) 기능군별 기대값 (eDMG)",
         "",
@@ -344,14 +354,14 @@ def generate_match_report(
         lines.append("- `+1~+9` 유리 프레임 교전 기록이 없습니다.")
 
     lines.extend(["", "## 2. 확정 딜레이 캐치 누락 탐지", ""])
-    if missed_punishes:
+    if confirmed_misses:
         lines.extend(
             [
                 "| 매치 ID | 프레임 | 가드 자세 | 상대 불리 | 입력 기술 | 사유 | 추천 딜캐 |",
                 "|---|---:|---|---:|---|---|---|",
             ]
         )
-        for miss in missed_punishes:
+        for miss in confirmed_misses:
             used_id = miss.get("p1_move_id")
             used_label = (
                 f"`{moves_map[used_id]['command']}` ({miss['used_startup']}F)"
@@ -371,13 +381,21 @@ def generate_match_report(
                 f"{stance_ko} | {miss['opp_last_block_adv']}F | {used_label} | {reason_ko} | {rec_cmds} |"
             )
     else:
-        lines.append("- `-10F` 이하 가드 후 딜레이 캐치 누락이 발견되지 않았습니다.")
+        lines.append("- `-10F` 이하 유효 사거리 내 확정 딜레이 캐치 누락이 발견되지 않았습니다.")
+
+    if borderline_cnt > 0 or pushback_cnt > 0:
+        lines.append("")
+        lines.append(
+            f"- **사거리 필터 제외 요약:** 사거리 경계(`borderline_range`) {borderline_cnt}건 / "
+            f"원거리 가드백 반격 불가(`pushback_safe`) {pushback_cnt}건은 확정 딜캐 누락 경고에서 제외되었습니다."
+        )
 
     lines.extend(["", "## 3. 리즈닝 감사 (Reasoning Audit)", ""])
     flagged = [
         entry
         for entry in audited
-        if entry.get("reasoning_verdict") in ("unjustified_risk", "autopilot_repeat")
+        if entry.get("reasoning_verdict")
+        in ("unjustified_risk", "autopilot_repeat", "string_risk")
     ]
     if flagged:
         lines.extend(
@@ -401,7 +419,10 @@ def generate_match_report(
                 f"`{entry['inferred_intent']}` |"
             )
     else:
-        lines.append("- 비합리적 리스크(`unjustified_risk`) 또는 습관성 연타(`autopilot_repeat`)가 감지되지 않았습니다.")
+        lines.append(
+            "- 교정이 필요한 비합리적 리스크(`unjustified_risk`), 습관성 연타(`autopilot_repeat`), "
+            "또는 연속 연계기 손실(`string_risk`)이 감지되지 않았습니다."
+        )
 
     lines.extend(["", "## 4. 데스 매치 패턴 적응 분석", ""])
     if adaptation["bucket_trends"]:
