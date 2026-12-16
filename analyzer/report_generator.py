@@ -124,7 +124,9 @@ def _extract_special_remarks(move: dict[str, Any]) -> str:
         tags.append("클린 히트(+2)")
     if "balcony break" in notes_lower:
         tags.append("발코니 브레이크")
-    if "ltg" in notes_lower:
+    if command == "ws+1+2":
+        tags.append("13F 기상 딜캐 / 적중 후 1+2 섬전(LTG) 획득 / 벽꽝 가능 / CD.1+2 대체 입력")
+    elif "ltg" in notes_lower:
         tags.append("번개(LTG) 연계")
     if "whiffs vs ssl" in notes_lower:
         tags.append("반시계 횡신 약점")
@@ -265,6 +267,7 @@ def generate_static_leo_cheatsheet(
         ("선자세 15F 띄우기", "df+2"),
         ("선자세 15F 컷킥", "uf+4"),
         ("기상 11F 히트 인게이저", "ws+4,1+2"),
+        ("기상 13F 딜캐 (섬전/벽꽝)", "ws+1+2"),
         ("기상 15F 띄우기", "ws+2"),
         ("하단 CH +14 시동", "b+1+4"),
         ("중단 호밍기 CH 추가타", "df+3"),

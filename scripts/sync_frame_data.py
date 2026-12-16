@@ -45,6 +45,7 @@ TRACKED_DIFF_FIELDS = (
     "on_ch",
     "on_hit_raw",
     "on_ch_raw",
+    "damage",
     "stance",
     "can_punish",
     "is_homing",
@@ -183,6 +184,15 @@ def parse_reach(raw_reach: str | None) -> float | None:
     return round(float(match.group(0)), 2) if match else None
 
 
+def parse_damage(raw_damage: str | None) -> int | None:
+    """Sum integer damage tokens from Wavu Wiki damage text (e.g. '5,17' -> 22)."""
+    cleaned = clean_frame_raw(raw_damage)
+    if not cleaned:
+        return None
+    nums = [int(tok) for tok in re.findall(r"\d+", cleaned)]
+    return sum(nums) if nums else None
+
+
 def strip_char_prefix(move_id_str: str | None) -> str | None:
     """Strip '<Char>-' prefix from Cargo move ID (e.g. 'Leo-uf+1' -> 'uf+1')."""
     cleaned = _non_null(move_id_str)
@@ -265,6 +275,7 @@ def parse_wavu_cargo_json(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
         root_startup_raw = ""
         target_parts: list[str] = []
+        damage_parts: list[str] = []
         for node in chain:
             su = _non_null(node.get("startup"))
             if su and not root_startup_raw:
@@ -272,6 +283,9 @@ def parse_wavu_cargo_json(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
             tgt = _non_null(node.get("target"))
             if tgt:
                 target_parts.append(tgt)
+            dmg = _non_null(node.get("damage")).strip(",").strip()
+            if dmg:
+                damage_parts.append(dmg)
 
         command = (
             move_id_str[4:]
@@ -311,6 +325,9 @@ def parse_wavu_cargo_json(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
         if on_ch is None:
             on_ch = on_hit
 
+        damage_raw = ",".join(damage_parts) if damage_parts else clean_frame_raw(row.get("damage"))
+        damage = parse_damage(damage_raw)
+
         tracks_cw_wavu, tracks_ccw_wavu = parse_wavu_tracking(
             row.get("tracksLeft"), row.get("tracksRight")
         )
@@ -322,6 +339,7 @@ def parse_wavu_cargo_json(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
         )
 
         entry = {
+            "wavu_id": move_id_str,
             "command": command,
             "parent_command": parent_command,
             "startup": startup,
@@ -334,6 +352,8 @@ def parse_wavu_cargo_json(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "on_ch": on_ch,
             "on_hit_raw": on_hit_raw,
             "on_ch_raw": on_ch_raw,
+            "damage": damage,
+            "damage_raw": damage_raw,
             "tracks_cw_wavu": tracks_cw_wavu,
             "tracks_ccw_wavu": tracks_ccw_wavu,
             "is_homing": is_homing,
@@ -589,7 +609,7 @@ def fetch_wavu_source(timeout: int = 15) -> tuple[dict[str, dict[str, Any]], dic
         {
             "action": "cargoquery",
             "tables": "Move",
-            "fields": "id,input,parent,name,target,startup,reach,block,hit,ch,crush,tracksLeft,tracksRight,notes",
+            "fields": "id,input,parent,name,target,startup,reach,damage,block,hit,ch,crush,tracksLeft,tracksRight,notes",
             "where": "id LIKE 'Leo-%'",
             "limit": "500",
             "format": "json",
@@ -775,6 +795,7 @@ def merge_moves(
         merged.append(
             {
                 "move_id": int(override["move_id"]),
+                "wavu_id": str(src.get("wavu_id") or override.get("wavu_id") or f"Leo-{override['command']}"),
                 "name": str(override["name"]),
                 "command": str(override["command"]),
                 "parent_command": parent_command,
@@ -790,6 +811,8 @@ def merge_moves(
                 "on_ch": on_ch,
                 "on_hit_raw": str(src.get("on_hit_raw", "")),
                 "on_ch_raw": str(src.get("on_ch_raw", "")),
+                "damage": src.get("damage"),
+                "damage_raw": str(src.get("damage_raw", "")),
                 "is_homing": is_homing,
                 "is_power_crush": bool(src.get("is_power_crush", False)),
                 "is_evasive": is_evasive,

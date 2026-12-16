@@ -289,5 +289,20 @@
     "weak_to_cw": true,
     "weak_to_ccw": true,
     "execution_difficulty": 1
+  },
+  {
+    "move_id": 124,
+    "command": "ws+1+2",
+    "source_command": "ws1+2",
+    "wavu_id": "Leo-ws1+2",
+    "name": "늑고고",
+    "stance": "ws",
+    "can_punish": true,
+    "max_reach": 2.15,
+    "tracks_cw": false,
+    "tracks_ccw": false,
+    "weak_to_cw": true,
+    "weak_to_ccw": true,
+    "execution_difficulty": 1
   }
 ]

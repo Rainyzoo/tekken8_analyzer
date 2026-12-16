@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -256,3 +258,130 @@ def get_online_matches(
         params,
     ).fetchall()
     return [dict(row) for row in rows]
+
+
+ALLOWED_EVASION_TAGS: tuple[str, ...] = (
+    "SSR",
+    "SWR",
+    "SSL",
+    "SWL",
+    "BOTH_SS",
+    "TRACKS_BOTH",
+)
+
+
+def _normalize_evasion_tags(tags: list[str] | tuple[str, ...] | None) -> list[str]:
+    cleaned: list[str] = []
+    allowed_set = set(ALLOWED_EVASION_TAGS)
+    for raw in tags or []:
+        tok = str(raw or "").strip().upper()
+        if not tok:
+            continue
+        if tok not in allowed_set:
+            raise ValueError(
+                f"Invalid evasion tag {raw!r}. Allowed: {', '.join(ALLOWED_EVASION_TAGS)}"
+            )
+        if tok not in cleaned:
+            cleaned.append(tok)
+    return cleaned
+
+
+def get_evasion_notes(
+    conn: sqlite3.Connection, char_slug: str
+) -> dict[str, dict[str, Any]]:
+    """Return user-verified SS/SW evasion notes for char_slug keyed by move_key."""
+    slug = str(char_slug or "").strip().lower()
+    if not slug:
+        return {}
+    rows = conn.execute(
+        """
+        SELECT id, char_slug, move_key, tags_json, note, updated_at
+        FROM move_evasion_notes
+        WHERE char_slug = ?
+        ORDER BY move_key ASC
+        """,
+        (slug,),
+    ).fetchall()
+    result: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        try:
+            tags_raw = json.loads(row["tags_json"] or "[]")
+            tags = [str(t) for t in tags_raw] if isinstance(tags_raw, list) else []
+        except json.JSONDecodeError:
+            tags = []
+        key = str(row["move_key"])
+        result[key] = {
+            "id": int(row["id"]),
+            "char_slug": str(row["char_slug"]),
+            "move_key": key,
+            "tags": tags,
+            "note": str(row["note"] or ""),
+            "updated_at": str(row["updated_at"]),
+        }
+    return result
+
+
+def upsert_evasion_note(
+    conn: sqlite3.Connection,
+    char_slug: str,
+    move_key: str,
+    tags: list[str] | tuple[str, ...] | None,
+    note: str = "",
+) -> dict[str, Any]:
+    """Insert or update a user-verified SS/SW evasion note by (char_slug, move_key)."""
+    slug = str(char_slug or "").strip().lower()
+    key = str(move_key or "").strip()
+    if not slug:
+        raise ValueError("'char_slug' must not be empty.")
+    if not key:
+        raise ValueError("'move_key' must not be empty.")
+
+    clean_tags = _normalize_evasion_tags(tags)
+    clean_note = str(note or "").strip()
+    tags_json = json.dumps(clean_tags, ensure_ascii=False)
+    updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    conn.execute(
+        """
+        INSERT INTO move_evasion_notes (char_slug, move_key, tags_json, note, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(char_slug, move_key) DO UPDATE SET
+            tags_json = excluded.tags_json,
+            note = excluded.note,
+            updated_at = excluded.updated_at
+        """,
+        (slug, key, tags_json, clean_note, updated_at),
+    )
+    conn.commit()
+    row = conn.execute(
+        """
+        SELECT id, char_slug, move_key, tags_json, note, updated_at
+        FROM move_evasion_notes
+        WHERE char_slug = ? AND move_key = ?
+        """,
+        (slug, key),
+    ).fetchone()
+    return {
+        "id": int(row["id"]),
+        "char_slug": str(row["char_slug"]),
+        "move_key": str(row["move_key"]),
+        "tags": clean_tags,
+        "note": clean_note,
+        "updated_at": str(row["updated_at"]),
+    }
+
+
+def delete_evasion_note(
+    conn: sqlite3.Connection, char_slug: str, move_key: str
+) -> bool:
+    """Delete a user-verified SS/SW evasion note and return True if a row was removed."""
+    slug = str(char_slug or "").strip().lower()
+    key = str(move_key or "").strip()
+    if not slug or not key:
+        return False
+    cur = conn.execute(
+        "DELETE FROM move_evasion_notes WHERE char_slug = ? AND move_key = ?",
+        (slug, key),
+    )
+    conn.commit()
+    return cur.rowcount > 0

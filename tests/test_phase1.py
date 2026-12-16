@@ -59,7 +59,7 @@ def test_init_db_creates_tables_and_columns(tmp_path: Path) -> None:
                 "SELECT name FROM sqlite_master WHERE type='table'"
             ).fetchall()
         }
-        assert {"matches", "raw_frames", "turn_events", "online_matches"}.issubset(tables)
+        assert {"matches", "raw_frames", "turn_events", "online_matches", "move_evasion_notes"}.issubset(tables)
 
         match_cols = {
             row["name"]
@@ -251,7 +251,7 @@ def test_leo_moves_json_completeness_and_schema() -> None:
     moves = json.loads(raw_text)
 
     assert isinstance(moves, list)
-    assert len(moves) >= 23
+    assert len(moves) >= 24
 
     required_fields = {
         "move_id": int,
@@ -322,6 +322,7 @@ def test_leo_moves_json_completeness_and_schema() -> None:
         "qcf+1",
         "f+1+2",
         "ws+4,1+2",
+        "ws+1+2",
         "ws+2",
         "1+2",
         "1,4",
@@ -379,7 +380,7 @@ def test_classify_move_all_seven_buckets(leo_moves: list[dict]) -> None:
 
 def test_filter_practical_moves(leo_moves: list[dict]) -> None:
     practical_default = filter_practical_moves(leo_moves)
-    assert len(practical_default) == 20
+    assert len(practical_default) == 21
     assert all(m["execution_difficulty"] <= 3 for m in practical_default)
     assert all(m["command"] not in {"b+1+3", "db+3", "iws+2"} for m in practical_default)
 

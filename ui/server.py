@@ -33,8 +33,13 @@ from analyzer.matchup_analyzer import analyze_matchups
 from analyzer.matchup_prep import (
     build_matchup_prep,
     build_okizeme_move_url,
+    explain_frame_notation,
     fetch_okizeme_presigned_url,
     fetch_opponent_moves,
+    format_user_evasion_hint,
+    get_default_sidestep_label,
+    infer_sidestep_info,
+    normalize_prep_command,
     resolve_character_names,
 )
 from analyzer.report_generator import (
@@ -43,11 +48,15 @@ from analyzer.report_generator import (
     _extract_special_remarks,
 )
 from db.database import (
+    ALLOWED_EVASION_TAGS,
+    delete_evasion_note,
+    get_evasion_notes,
     get_online_matches,
     init_db,
     insert_match,
     insert_raw_frame,
     insert_turn_event,
+    upsert_evasion_note,
     upsert_online_match,
 )
 from parser.move_classifier import (
@@ -108,13 +117,40 @@ def _format_prep_move_row(move: dict[str, Any], category_key: str, slug: str) ->
     if not block_raw and on_block is not None:
         block_raw = f"{int(on_block):+d}"
 
+    hit_raw = str(move.get("hit_raw") or "").strip()
+    block_hint = str(
+        move.get("block_hint")
+        or explain_frame_notation(block_raw, is_block=True)
+    )
+    hit_hint = str(
+        move.get("hit_hint")
+        or explain_frame_notation(hit_raw, is_block=False)
+    )
+
+    if move.get("sidestep_hint") and move.get("sidestep_source"):
+        sidestep_hint = str(move["sidestep_hint"])
+        sidestep_source = str(move["sidestep_source"])
+        evasion_tags = list(move.get("evasion_tags") or [])
+        evasion_note = str(move.get("evasion_note") or "")
+    else:
+        ss_info = infer_sidestep_info(move, slug)
+        sidestep_hint = str(ss_info["sidestep_hint"])
+        sidestep_source = str(ss_info["sidestep_source"])
+        evasion_tags = list(ss_info["evasion_tags"])
+        evasion_note = str(ss_info.get("evasion_note") or "")
+
+    wavu_id = str(move.get("wavu_id") or "").strip()
+    command = str(move.get("command") or "")
+    move_key = wavu_id or normalize_prep_command(command)
+
     oki_cmd = move.get("okizeme_command")
     is_matched = move.get("video_source") == "okizeme" and bool(oki_cmd)
     return {
-        "wavu_id": str(move.get("wavu_id") or ""),
+        "wavu_id": wavu_id,
+        "move_key": move_key,
         "category": category_key,
         "slug": slug,
-        "command": str(move.get("command") or ""),
+        "command": command,
         "name": str(move.get("name") or "") or "-",
         "ko_hit_level": str(move.get("hit_levels_ko") or "-"),
         "hit_level": str(move.get("hit_level") or ""),
@@ -122,8 +158,14 @@ def _format_prep_move_row(move: dict[str, Any], category_key: str, slug: str) ->
         "startup_num": int(startup_val) if startup_val is not None else None,
         "block": block_raw or "-",
         "on_block": int(on_block) if on_block is not None else None,
-        "hit": str(move.get("hit_raw") or "") or "-",
+        "hit": hit_raw or "-",
         "ch": str(move.get("ch_raw") or "") or "-",
+        "block_hint": block_hint,
+        "hit_hint": hit_hint,
+        "sidestep_hint": sidestep_hint,
+        "sidestep_source": sidestep_source,
+        "evasion_tags": evasion_tags,
+        "evasion_note": evasion_note,
         "visual_cues": list(move.get("visual_cues") or []),
         "leo_response": str(move.get("counter_action") or "-"),
         "video_url": str(move.get("video_url") or ""),
@@ -215,15 +257,50 @@ class UIAppState:
                     )
         return presigned, False, resolved_cmd
 
+    def _load_evasion_notes(self, slug: str) -> dict[str, dict[str, Any]]:
+        if self.db_path == ":memory:" or not Path(self.db_path).exists():
+            return {}
+        with closing(init_db(self.db_path)) as conn:
+            return get_evasion_notes(conn, slug)
+
     def build_prep_response(
         self, opponent: str, *, limit: int = 10, refresh: bool = False
     ) -> dict[str, Any]:
         names = resolve_character_names(opponent)
+        slug = names["okizeme_slug"]
         opp_moves, meta, cached = self.get_opponent_moves(opponent, refresh=refresh)
+        evasion_notes = self._load_evasion_notes(slug)
+
+        # Overlay DB user-verified SS/SW notes onto shallow copies without mutating _prep_cache
+        if evasion_notes:
+            overlaid_moves: list[dict[str, Any]] = []
+            for mv in opp_moves:
+                wid = str(mv.get("wavu_id") or "").strip()
+                ncmd = str(mv.get("norm_command") or normalize_prep_command(mv.get("command"))).strip()
+                rcmd = str(mv.get("command") or "").strip()
+                note_rec = (
+                    evasion_notes.get(wid)
+                    or evasion_notes.get(ncmd)
+                    or evasion_notes.get(rcmd)
+                )
+                if note_rec is not None:
+                    copy_mv = dict(mv)
+                    copy_mv["sidestep_source"] = "verified_user"
+                    copy_mv["evasion_tags"] = list(note_rec.get("tags") or [])
+                    copy_mv["evasion_note"] = str(note_rec.get("note") or "")
+                    copy_mv["sidestep_hint"] = format_user_evasion_hint(
+                        copy_mv["evasion_tags"], copy_mv["evasion_note"]
+                    )
+                    overlaid_moves.append(copy_mv)
+                else:
+                    overlaid_moves.append(mv)
+        else:
+            overlaid_moves = opp_moves
+
         leo_moves = load_moves(self.moves_path)
         prep = build_matchup_prep(
             names["display"],
-            opp_moves,
+            overlaid_moves,
             leo_moves,
             limit=limit,
             meta=meta,
@@ -235,7 +312,7 @@ class UIAppState:
         for key, short_label, title in CATEGORY_SPECS:
             raw_rows = prep["categories"].get(key, [])
             rows = [
-                _format_prep_move_row(m, key, names["okizeme_slug"]) for m in raw_rows
+                _format_prep_move_row(m, key, slug) for m in raw_rows
             ]
             formatted_categories[key] = rows
             counts[key] = len(rows)
@@ -252,12 +329,15 @@ class UIAppState:
         return {
             "ok": True,
             "opponent": prep["opponent"],
-            "slug": names["okizeme_slug"],
+            "slug": slug,
             "limit": int(limit),
             "cached": cached,
             "meta": {
                 "opponent": prep["opponent"],
-                "slug": names["okizeme_slug"],
+                "slug": slug,
+                "default_sidestep": str(
+                    stats.get("default_sidestep") or get_default_sidestep_label(slug)
+                ),
                 "total_moves": int(stats.get("total_moves") or 0),
                 "matched_count": int(stats.get("matched_count") or 0),
                 "match_rate": float(stats.get("match_rate") or 0.0),
@@ -265,7 +345,7 @@ class UIAppState:
                 "okizeme_error": stats.get("okizeme_error"),
                 "okizeme_db_url": str(
                     stats.get("okizeme_character_url")
-                    or f"https://okizeme.gg/database/{names['okizeme_slug']}"
+                    or f"https://okizeme.gg/database/{slug}"
                 ),
                 "wavu_movelist_url": str(
                     stats.get("wavu_movelist_url")
@@ -277,6 +357,90 @@ class UIAppState:
             "counts": counts,
             "total_listed": sum(counts.values()),
         }
+
+    def save_evasion_tag(
+        self,
+        *,
+        char_slug: str,
+        move_key: str,
+        tags: list[str] | tuple[str, ...],
+        note: str = "",
+    ) -> dict[str, Any]:
+        """Persist or delete user-verified SS/SW evasion tags in SQLite and return refreshed hint."""
+        raw_slug = str(char_slug or "").strip()
+        clean_key = str(move_key or "").strip()
+        if not raw_slug:
+            raise ValueError("'char_slug' is required.")
+        if not clean_key:
+            raise ValueError("'move_key' is required.")
+        try:
+            clean_slug = resolve_character_names(raw_slug)["okizeme_slug"]
+        except ValueError:
+            clean_slug = raw_slug.lower().replace("_", "-").replace(" ", "-")
+
+        if not isinstance(tags, (list, tuple)):
+            raise ValueError("'tags' must be a JSON list of allowed evasion tags.")
+
+        allowed_set = set(ALLOWED_EVASION_TAGS)
+        clean_tags: list[str] = []
+        for raw_tag in tags:
+            tok = str(raw_tag or "").strip().upper()
+            if not tok:
+                continue
+            if tok not in allowed_set:
+                raise ValueError(
+                    f"Unsupported evasion tag {raw_tag!r}. Allowed: {', '.join(ALLOWED_EVASION_TAGS)}"
+                )
+            if tok not in clean_tags:
+                clean_tags.append(tok)
+
+        clean_note = str(note or "").strip()
+
+        with closing(init_db(self.db_path)) as conn:
+            if not clean_tags and not clean_note:
+                deleted = delete_evasion_note(conn, clean_slug, clean_key)
+                matched_move: dict[str, Any] = {}
+                with self._lock:
+                    entry = self._prep_cache.get(clean_slug)
+                    if entry is not None:
+                        for mv in entry[1]:
+                            if clean_key in (
+                                str(mv.get("wavu_id") or "").strip(),
+                                str(mv.get("norm_command") or "").strip(),
+                                str(mv.get("command") or "").strip(),
+                            ):
+                                matched_move = mv
+                                break
+                auto_ss = infer_sidestep_info(matched_move, clean_slug)
+                return {
+                    "ok": True,
+                    "deleted": deleted,
+                    "char_slug": clean_slug,
+                    "move_key": clean_key,
+                    "tags": [],
+                    "note": "",
+                    "sidestep_hint": auto_ss["sidestep_hint"],
+                    "sidestep_source": auto_ss["sidestep_source"],
+                    "evasion_tags": auto_ss["evasion_tags"],
+                    "evasion_note": "",
+                }
+
+            saved = upsert_evasion_note(conn, clean_slug, clean_key, clean_tags, clean_note)
+            hint = format_user_evasion_hint(saved["tags"], saved["note"])
+            return {
+                "ok": True,
+                "deleted": False,
+                "char_slug": saved["char_slug"],
+                "move_key": saved["move_key"],
+                "tags": saved["tags"],
+                "note": saved["note"],
+                "updated_at": saved["updated_at"],
+                "sidestep_hint": hint,
+                "sidestep_source": "verified_user",
+                "evasion_tags": saved["tags"],
+                "evasion_note": saved["note"],
+                "record": saved,
+            }
 
     def build_matchups_response(
         self,
@@ -431,7 +595,7 @@ class UIAppState:
             [
                 m
                 for m in enriched
-                if m.get("can_punish") is True and str(m.get("stance", "")).lower() == "ws"
+                if m.get("can_punish") is True and str(m.get("stance", "")).lower() in ("ws", "crouching")
             ],
             key=lambda m: (int(m["startup"]), -int(m["on_hit"]), int(m["move_id"])),
         )
@@ -836,7 +1000,7 @@ class LocalUIRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlsplit(self.path)
-        if parsed.path != "/api/sync-wank":
+        if parsed.path not in ("/api/sync-wank", "/api/evasion-tag"):
             self._send_json(
                 HTTPStatus.NOT_FOUND,
                 {"ok": False, "error": f"Unknown POST endpoint: {parsed.path}"},
@@ -850,6 +1014,16 @@ class LocalUIRequestHandler(BaseHTTPRequestHandler):
             payload = json.loads(raw_body.decode("utf-8"))
             if not isinstance(payload, dict):
                 raise ValueError("JSON request body must be an object.")
+
+            if parsed.path == "/api/evasion-tag":
+                result = state.save_evasion_tag(
+                    char_slug=str(payload.get("char_slug") or ""),
+                    move_key=str(payload.get("move_key") or ""),
+                    tags=payload.get("tags") if "tags" in payload else [],
+                    note=str(payload.get("note") or ""),
+                )
+                self._send_json(HTTPStatus.OK, result)
+                return
 
             fight_id = str(payload.get("fight_id") or "").strip()
             if not fight_id:

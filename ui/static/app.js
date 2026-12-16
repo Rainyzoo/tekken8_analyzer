@@ -2,6 +2,7 @@
   "use strict";
 
   const PRACTICE_KEY_PREFIX = "tekken8_leo_prep_done_v1::";
+  const LEGEND_OPEN_KEY = "tekken8_leo_legend_open_v1";
   const DEFAULT_QUICK_OPPONENTS = ["Heihachi", "Leroy", "Armor King", "Jun"];
 
   const state = {
@@ -15,6 +16,8 @@
       hidePracticed: false,
       data: null,
       selectedWavuId: null,
+      selectedCategory: null,
+      editorTags: [],
       playbackRate: 1.0,
       videoRequestId: 0,
     },
@@ -65,6 +68,48 @@
     if (cueText.includes("가드 브레이크")) return "badge-gb";
     if (cueText.includes("앉") || cueText.includes("자세") || cueText.includes("토네이도")) return "badge-crouch";
     return "badge-neutral";
+  }
+
+  function sidestepBadgeMeta(source) {
+    switch (source) {
+      case "verified_user":
+        return { cls: "badge-ss-verified", label: "실측" };
+      case "homing":
+        return { cls: "badge-ss-wavu", label: "호밍" };
+      case "wavu_notes":
+        return { cls: "badge-ss-wavu", label: "Wavu 노트" };
+      case "wavu_tracking":
+        return { cls: "badge-ss-wavu", label: "Wavu 수치" };
+      case "char_default":
+        return { cls: "badge-ss-default", label: "캐릭터 기본·미확인" };
+      default:
+        return { cls: "badge-ss-default", label: "미확인" };
+    }
+  }
+
+  function applyLegendOpen(isOpen, persist = false) {
+    const panel = document.getElementById("notationLegendPanel");
+    const btn = document.getElementById("legendToggleBtn");
+    if (!panel || !btn) return;
+    panel.classList.toggle("hidden", !isOpen);
+    btn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+    if (persist) {
+      try {
+        localStorage.setItem(LEGEND_OPEN_KEY, isOpen ? "1" : "0");
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  }
+
+  function initLegendDrawer() {
+    let savedOpen = false;
+    try {
+      savedOpen = localStorage.getItem(LEGEND_OPEN_KEY) === "1";
+    } catch {
+      savedOpen = false;
+    }
+    applyLegendOpen(savedOpen, false);
   }
 
   function practiceStorageKey(slug, command) {
@@ -230,12 +275,13 @@
     const matchInfo = m.okizeme_available
       ? `Okizeme.gg 영상 매칭 ${m.matched_count}/${m.total_moves}개 (${m.match_rate.toFixed(1)}%)`
       : `Okizeme.gg 폴백 모드 (${m.okizeme_error || "오프라인"})`;
+    const ssInfo = m.default_sidestep ? ` · 기본 약점 횡신: ${m.default_sidestep}` : "";
     const cacheTag = data.cached ? `<span class="badge badge-ok">캐시 HIT</span>` : `<span class="badge badge-neutral">실시간 동기화</span>`;
 
     bar.innerHTML = `
       <div>
         <strong>Leo vs ${escapeHtml(m.opponent)}</strong>
-        <span class="meta-muted"> · ${escapeHtml(matchInfo)}</span>
+        <span class="meta-muted"> · ${escapeHtml(matchInfo)}${escapeHtml(ssInfo)}</span>
         ${cacheTag}
       </div>
       <div class="detail-ext-links">
@@ -295,6 +341,8 @@
             mv.name,
             mv.ko_hit_level,
             mv.leo_response,
+            mv.sidestep_hint,
+            mv.evasion_note,
             ...(mv.visual_cues || []),
           ]
             .join(" ")
@@ -325,7 +373,22 @@
                 ? mv.visual_cues
                     .map((c) => `<span class="badge ${cueBadgeClass(c)}">${escapeHtml(c)}</span>`)
                     .join("")
-                : `<span class="meta-muted">-</span>`;
+                : "";
+
+            const ssMeta = sidestepBadgeMeta(mv.sidestep_source);
+            const ssBadgeHtml = mv.sidestep_hint
+              ? `<div class="ss-badge-wrap"><span class="badge ${ssMeta.cls}" title="출처: ${escapeHtml(ssMeta.label)}">${escapeHtml(ssMeta.label)}: ${escapeHtml(mv.sidestep_hint)}</span></div>`
+              : "";
+            const cueCellHtml = cuesHtml || ssBadgeHtml
+              ? `<div class="cue-badges">${cuesHtml}</div>${ssBadgeHtml}`
+              : `<span class="meta-muted">-</span>`;
+
+            const blockCell = mv.block_hint
+              ? `<span class="frame-tip" title="${escapeHtml(mv.block_hint)}">${escapeHtml(mv.block)}</span>`
+              : escapeHtml(mv.block);
+            const hitCell = mv.hit_hint
+              ? `<span class="frame-tip" title="${escapeHtml(mv.hit_hint)}">${escapeHtml(mv.hit)}</span>`
+              : escapeHtml(mv.hit);
 
             const vidChip = mv.is_okizeme_matched
               ? `<span class="vid-chip">▶ 영상 재생</span>`
@@ -349,9 +412,9 @@
                 </td>
                 <td>${escapeHtml(mv.ko_hit_level)}</td>
                 <td class="num">${escapeHtml(mv.startup)}</td>
-                <td class="num ${frameClass(mv.on_block)}">${escapeHtml(mv.block)}</td>
-                <td class="num">${escapeHtml(mv.hit)}</td>
-                <td><div class="cue-badges">${cuesHtml}</div></td>
+                <td class="num ${frameClass(mv.on_block)}">${blockCell}</td>
+                <td class="num">${hitCell}</td>
+                <td>${cueCellHtml}</td>
                 <td><div class="leo-counter-cell">${formatInlineCode(mv.leo_response)}</div></td>
                 <td>${vidChip}</td>
               </tr>
@@ -375,7 +438,7 @@
                     <th class="num">발동</th>
                     <th class="num">가드</th>
                     <th class="num">히트</th>
-                    <th>시각 단서</th>
+                    <th>시각 단서 · 횡신/횡보</th>
                     <th>레오 실전 대응</th>
                     <th>영상</th>
                   </tr>
@@ -391,6 +454,112 @@
     container.innerHTML = blocks;
   }
 
+  function renderEvasionTagButtons() {
+    const selected = new Set(state.prep.editorTags || []);
+    document.querySelectorAll("#evasionTagButtons .tag-toggle-btn").forEach((btn) => {
+      btn.classList.toggle("active", selected.has(btn.dataset.tag));
+    });
+  }
+
+  function updatePrepDetailUI(move, categoryKey) {
+    const catMeta = (state.prep.data?.category_meta || []).find((c) => c.key === categoryKey);
+    document.getElementById("videoMoveBadge").textContent = catMeta ? catMeta.title : categoryKey;
+    document.getElementById("videoMoveTitle").textContent =
+      move.name && move.name !== "-" ? `${move.command} — ${move.name}` : move.command;
+
+    document.getElementById("detailHitLevel").textContent = move.ko_hit_level;
+    document.getElementById("detailStartup").textContent = move.startup;
+    const detailBlock = document.getElementById("detailBlock");
+    detailBlock.textContent = move.block;
+    detailBlock.className = `mono ${frameClass(move.on_block)}`;
+    detailBlock.title = move.block_hint || "";
+    const detailHit = document.getElementById("detailHit");
+    detailHit.textContent = move.hit;
+    detailHit.title = move.hit_hint || "";
+
+    document.getElementById("detailBlockHint").textContent = move.block_hint || "프레임 설명 없음";
+    document.getElementById("detailHitHint").textContent = move.hit_hint || "프레임 설명 없음";
+
+    const ssMeta = sidestepBadgeMeta(move.sidestep_source);
+    const ssBadge = document.getElementById("detailSidestepSourceBadge");
+    ssBadge.className = `badge ${ssMeta.cls}`;
+    ssBadge.textContent = ssMeta.label;
+    document.getElementById("detailSidestepText").textContent = move.sidestep_hint || "-";
+
+    const cuesEl = document.getElementById("detailCues");
+    cuesEl.innerHTML =
+      (move.visual_cues || []).length > 0
+        ? move.visual_cues
+            .map((c) => `<span class="badge ${cueBadgeClass(c)}">${escapeHtml(c)}</span>`)
+            .join("")
+        : `<span class="meta-muted">특수 시각 단서 없음</span>`;
+
+    document.getElementById("detailCounterText").innerHTML = formatInlineCode(move.leo_response);
+
+    state.prep.editorTags =
+      move.sidestep_source === "verified_user" ? [...(move.evasion_tags || [])] : [];
+    renderEvasionTagButtons();
+    document.getElementById("evasionNoteInput").value = move.evasion_note || "";
+  }
+
+  async function submitEvasionTag({ reset = false } = {}) {
+    const move = findMoveInPrep(state.prep.selectedWavuId, state.prep.selectedCategory);
+    if (!move) return;
+
+    const statusEl = document.getElementById("evasionSaveStatus");
+    const saveBtn = document.getElementById("saveEvasionTagBtn");
+    const resetBtn = document.getElementById("resetEvasionTagBtn");
+    saveBtn.disabled = true;
+    resetBtn.disabled = true;
+    statusEl.classList.remove("error");
+    statusEl.textContent = reset ? "초기화 중..." : "저장 중...";
+
+    const tagsToSend = reset ? [] : [...(state.prep.editorTags || [])];
+    const noteToSend = reset ? "" : document.getElementById("evasionNoteInput").value.trim();
+
+    try {
+      const resp = await fetch("/api/evasion-tag", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          char_slug: move.slug,
+          move_key: move.move_key || move.wavu_id || move.command,
+          tags: tagsToSend,
+          note: noteToSend,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || `HTTP ${resp.status}`);
+      }
+
+      const targetKey = move.move_key || move.wavu_id || move.command;
+      const cats = state.prep.data?.categories || {};
+      Object.values(cats).forEach((rows) => {
+        (rows || []).forEach((r) => {
+          const rKey = r.move_key || r.wavu_id || r.command;
+          if (rKey === targetKey || (move.wavu_id && r.wavu_id === move.wavu_id)) {
+            r.sidestep_hint = data.sidestep_hint;
+            r.sidestep_source = data.sidestep_source;
+            r.evasion_tags = [...(data.evasion_tags || [])];
+            r.evasion_note = data.evasion_note || "";
+          }
+        });
+      });
+
+      const refreshedMove = findMoveInPrep(state.prep.selectedWavuId, state.prep.selectedCategory) || move;
+      updatePrepDetailUI(refreshedMove, state.prep.selectedCategory);
+      renderPrepList();
+      statusEl.textContent = data.deleted ? "초기화됨 (자동 추론 복귀)" : "저장됨 (실측 반영)";
+    } catch (err) {
+      statusEl.classList.add("error");
+      statusEl.textContent = `저장 실패: ${err.message}`;
+    } finally {
+      saveBtn.disabled = false;
+      resetBtn.disabled = false;
+    }
+  }
+
   async function selectPrepMove(wavuId, categoryKey) {
     const move = findMoveInPrep(wavuId, categoryKey);
     if (!move) return;
@@ -404,28 +573,9 @@
       );
     });
 
-    // Update detail card
-    const catMeta = (state.prep.data?.category_meta || []).find((c) => c.key === categoryKey);
-    document.getElementById("videoMoveBadge").textContent = catMeta ? catMeta.title : categoryKey;
-    document.getElementById("videoMoveTitle").textContent =
-      move.name && move.name !== "-" ? `${move.command} — ${move.name}` : move.command;
-
-    document.getElementById("detailHitLevel").textContent = move.ko_hit_level;
-    document.getElementById("detailStartup").textContent = move.startup;
-    const detailBlock = document.getElementById("detailBlock");
-    detailBlock.textContent = move.block;
-    detailBlock.className = `mono ${frameClass(move.on_block)}`;
-    document.getElementById("detailHit").textContent = move.hit;
-
-    const cuesEl = document.getElementById("detailCues");
-    cuesEl.innerHTML =
-      (move.visual_cues || []).length > 0
-        ? move.visual_cues
-            .map((c) => `<span class="badge ${cueBadgeClass(c)}">${escapeHtml(c)}</span>`)
-            .join("")
-        : `<span class="meta-muted">특수 시각 단서 없음</span>`;
-
-    document.getElementById("detailCounterText").innerHTML = formatInlineCode(move.leo_response);
+    // Update detail card & evasion tag editor
+    document.getElementById("evasionSaveStatus").textContent = "";
+    updatePrepDetailUI(move, categoryKey);
 
     const extLinksHtml = [];
     if (move.is_okizeme_matched && move.video_url) {
@@ -814,6 +964,14 @@
     const meta = data.meta || {};
     document.getElementById("leoMetaSpan").textContent =
       `출처: ${meta.source_name || "Wavu Wiki"} · 패치 ${meta.patch_version || "-"} · 총 ${data.total_moves}기술`;
+    const headingEl = document.getElementById("leoAllMovesHeading");
+    if (headingEl) {
+      headingEl.textContent = `레오 주력기 ${data.total_moves}종 전체 프레임 DB`;
+    }
+    const allCountBtn = document.getElementById("leoAllCountBtn");
+    if (allCountBtn) {
+      allCountBtn.textContent = `전체 (${data.total_moves})`;
+    }
 
     document.getElementById("standingPunishersBody").innerHTML = (data.standing_punishers || [])
       .map(
@@ -1023,6 +1181,48 @@
 
   // ---------- Event Binding ----------
   function bindEvents() {
+    const legendBtn = document.getElementById("legendToggleBtn");
+    if (legendBtn) {
+      legendBtn.addEventListener("click", () => {
+        const panel = document.getElementById("notationLegendPanel");
+        const currentlyHidden = panel ? panel.classList.contains("hidden") : true;
+        applyLegendOpen(currentlyHidden, true);
+      });
+    }
+
+    const evasionBtnRow = document.getElementById("evasionTagButtons");
+    if (evasionBtnRow) {
+      evasionBtnRow.addEventListener("click", (e) => {
+        const btn = e.target.closest(".tag-toggle-btn");
+        if (!btn) return;
+        const tag = btn.dataset.tag;
+        if (!tag) return;
+
+        let current = [...(state.prep.editorTags || [])];
+        if (tag === "TRACKS_BOTH") {
+          current = current.includes("TRACKS_BOTH") ? [] : ["TRACKS_BOTH"];
+        } else {
+          current = current.filter((t) => t !== "TRACKS_BOTH");
+          if (current.includes(tag)) {
+            current = current.filter((t) => t !== tag);
+          } else {
+            current.push(tag);
+          }
+        }
+        state.prep.editorTags = current;
+        renderEvasionTagButtons();
+      });
+    }
+
+    const saveEvasionBtn = document.getElementById("saveEvasionTagBtn");
+    if (saveEvasionBtn) {
+      saveEvasionBtn.addEventListener("click", () => submitEvasionTag({ reset: false }));
+    }
+    const resetEvasionBtn = document.getElementById("resetEvasionTagBtn");
+    if (resetEvasionBtn) {
+      resetEvasionBtn.addEventListener("click", () => submitEvasionTag({ reset: true }));
+    }
+
     document.querySelectorAll(".tab-btn").forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     });
@@ -1143,6 +1343,7 @@
   }
 
   document.addEventListener("DOMContentLoaded", () => {
+    initLegendDrawer();
     bindEvents();
     initHealthAndQuickOpponents();
   });

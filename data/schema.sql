@@ -65,3 +65,16 @@ CREATE TABLE IF NOT EXISTS online_matches (
 CREATE INDEX IF NOT EXISTS idx_raw_frames_match ON raw_frames(match_id);
 CREATE INDEX IF NOT EXISTS idx_turn_events_match ON turn_events(match_id);
 CREATE INDEX IF NOT EXISTS idx_online_matches_fight_played ON online_matches(fight_id, played_at);
+
+CREATE TABLE IF NOT EXISTS move_evasion_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    char_slug TEXT NOT NULL,
+    move_key TEXT NOT NULL,
+    tags_json TEXT NOT NULL,
+    note TEXT DEFAULT '',
+    updated_at TEXT NOT NULL,
+    UNIQUE(char_slug, move_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_evasion_notes_char
+    ON move_evasion_notes(char_slug);

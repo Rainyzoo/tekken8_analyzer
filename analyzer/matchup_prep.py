@@ -11,7 +11,12 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from scripts.sync_frame_data import clean_frame_raw, clean_notes, parse_first_int
+from scripts.sync_frame_data import (
+    clean_frame_raw,
+    clean_notes,
+    parse_first_int,
+    parse_wavu_tracking,
+)
 
 WAVU_API_URL = "https://wavu.wiki/w/api.php"
 OKIZEME_BASE_URL = "https://okizeme.gg"
@@ -63,6 +68,60 @@ CHARACTER_ALIASES: dict[str, dict[str, str]] = {
     },
 }
 
+# General character weak-side fallback chart keyed by okizeme_slug.
+# Value: (direction 'cw'|'ccw', display label)
+CHAR_DEFAULT_SIDESTEP: dict[str, tuple[str, str]] = {
+    "alisa": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
+    "anna": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
+    "armor-king": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
+    "asuka": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
+    "azucena": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
+    "bryan": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
+    "claudio": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
+    "clive": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
+    "devil-jin": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
+    "dragunov": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
+    "eddy": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
+    "fahkumram": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
+    "feng": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
+    "heihachi": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
+    "hwoarang": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
+    "jack-8": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
+    "jin": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
+    "jun": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
+    "kazuya": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
+    "king": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
+    "kuma": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
+    "lars": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
+    "law": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
+    "lee": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
+    "leo": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
+    "leroy": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
+    "lidia": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
+    "lili": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
+    "miary-zo": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
+    "nina": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
+    "panda": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
+    "paul": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
+    "raven": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
+    "reina": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
+    "shaheen": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
+    "steve": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
+    "victor": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
+    "xiaoyu": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
+    "yoshimitsu": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
+    "zafina": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
+}
+
+EVASION_TAG_LABELS_KO: dict[str, str] = {
+    "SSR": "시계 횡신(SSR)",
+    "SWR": "시계 횡보(SWR)",
+    "SSL": "반시계 횡신(SSL)",
+    "SWL": "반시계 횡보(SWL)",
+    "BOTH_SS": "양쪽 횡신(SS)",
+    "TRACKS_BOTH": "양쪽 추적 (횡신/횡보 불가)",
+}
+
 HIT_LEVEL_KO_SHORT = {
     "h": "상",
     "m": "중",
@@ -104,6 +163,333 @@ def resolve_character_names(character: str) -> dict[str, str]:
         "wavu_prefix": display,
         "wavu_page": wavu_page,
         "okizeme_slug": okizeme_slug,
+    }
+
+
+def get_default_sidestep_label(character_or_slug: str | None) -> str:
+    """Return human-readable default weak sidestep label for an opponent character or slug."""
+    if not character_or_slug:
+        return "미확인"
+    raw = str(character_or_slug).strip().lower().replace("_", "-").replace(" ", "-")
+    entry = CHAR_DEFAULT_SIDESTEP.get(raw)
+    if entry is None:
+        try:
+            slug = resolve_character_names(str(character_or_slug))["okizeme_slug"]
+            entry = CHAR_DEFAULT_SIDESTEP.get(slug)
+        except ValueError:
+            entry = None
+    return entry[1] if entry else "횡신 방향 미확인"
+
+
+def explain_frame_notation(raw_frame: str | int | None, *, is_block: bool = True) -> str:
+    """Translate Tekken frame notations (+11g, +31a (+10), +0d, +8c, -13) into concise Korean."""
+    if raw_frame is None:
+        return ""
+    cleaned = clean_frame_raw(str(raw_frame))
+    if not cleaned or cleaned == "-":
+        return ""
+
+    head = cleaned.split("(")[0].strip()
+    main_match = re.match(r"^([+-]?\d+)(?:\s*~\s*[+-]?\d+)?\s*([a-zA-Z]+)?", head)
+    eff_match = re.search(r"\(\s*([+-]?\d+)\s*\)", cleaned)
+    eff_str = eff_match.group(1) if eff_match else None
+
+    if not main_match:
+        low = cleaned.lower()
+        if "knd" in low or "down" in low:
+            return "다운(KND) / 기상 심리"
+        if "launch" in low or "cs" in low:
+            return f"특수 히트 판정 ({cleaned})"
+        return cleaned
+
+    main_val = int(main_match.group(1))
+    suffix = (main_match.group(2) or "").lower()
+    signed_main = f"{main_val:+d}" if main_val != 0 else "+0"
+    if head.lstrip().startswith("-0"):
+        signed_main = "0"
+
+    if suffix.startswith("g"):
+        if is_block:
+            if main_val >= 0:
+                return f"상대 {signed_main}F 유리 (g: 가드 가능 — 개기면 피격, 막기는 가능)"
+            return f"상대 {main_val}F (g: 가드 가능 구간)"
+        return f"히트 시 상대 {signed_main}F 유리 (g: 다음 공격은 가드 가능)"
+
+    if suffix.startswith("a"):
+        eff_part = f" (괄호 {eff_str}: 밀림 감안 실질 이득)" if eff_str else ""
+        return f"공중 띄우기/날림(a) {signed_main}F{eff_part}"
+
+    if suffix.startswith("d"):
+        if eff_str:
+            return f"바닥 다운(d) {signed_main}F (괄호 {eff_str}: 밀림·기상 기준 실질 이득)"
+        return f"바닥 다운(d) {signed_main}F / 기상 심리" if main_val != 0 else "바닥 다운(d) / 기상 심리"
+
+    if suffix.startswith("c"):
+        if main_val >= 0:
+            return f"상대 {signed_main}F 유리 + 강제 앉힘(c)"
+        if is_block and main_val <= -10:
+            return f"가드 {main_val}F 불리 + 강제 앉힘(c) ({abs(main_val)}F 이하 딜캐)"
+        return f"{main_val:+d}F + 강제 앉힘(c)"
+
+    if is_block:
+        if main_val <= -15:
+            return f"가드 {main_val}F 큰 불리 (15F 띄우기 확정 딜캐 구간)"
+        if main_val <= -10:
+            return f"가드 {main_val}F 불리 ({abs(main_val)}F 이하 확정 딜캐 가능)"
+        if main_val <= 0:
+            return f"가드 {main_val}F 안전 (확정 딜캐 불가 — 턴 회복)"
+        return f"상대 가드 이득 {main_val:+d}F (개기기 금지 — 프레임 트랩 주의)"
+
+    eff_part = f" (괄호 {eff_str}: 밀림 감안 실질 이득)" if eff_str else ""
+    if main_val >= 10:
+        return f"히트 시 상대 {main_val:+d}F 강유리{eff_part} (추가타/강심리 주의)"
+    if main_val >= 1:
+        return f"히트 시 상대 {main_val:+d}F 유리{eff_part}"
+    if main_val < 0:
+        return f"히트 시 상대 {main_val}F 불리{eff_part}"
+    return f"히트 시 0F (동등){eff_part}"
+
+
+def format_user_evasion_hint(tags: list[str], note: str = "") -> str:
+    """Format user-verified SQLite evasion tags and memo into a display hint."""
+    clean_tags = [str(t).strip().upper() for t in (tags or []) if str(t).strip()]
+    clean_note = str(note or "").strip()
+
+    if "TRACKS_BOTH" in clean_tags:
+        base = "실측: 양쪽 추적 (횡신/횡보 불가)"
+    elif clean_tags:
+        if clean_tags == ["BOTH_SS"]:
+            base = "실측: 양쪽 횡신(SS) 회피 가능"
+        else:
+            parts = [EVASION_TAG_LABELS_KO.get(t, t) for t in clean_tags]
+            base = f"실측: {'·'.join(parts)} 회피"
+    elif clean_note:
+        return f"실측: {clean_note}"
+    else:
+        return ""
+
+    return f"{base} ({clean_note})" if clean_note else base
+
+
+def parse_sidestep_notes(notes: str | None) -> dict[str, Any] | None:
+    """Parse Wavu Wiki notes mentioning SSR/SWR/SSL/SWL weakness or tracking."""
+    raw = str(notes or "").strip()
+    if not raw:
+        return None
+
+    weak_tokens: list[str] = []
+    tracked_cw = False
+    tracked_ccw = False
+    tracks_both = False
+
+    def _add_weak(tok: str) -> None:
+        if tok not in weak_tokens:
+            weak_tokens.append(tok)
+
+    clauses = [c.strip() for c in re.split(r"[;\n]+", raw) if c.strip()]
+    for clause in clauses:
+        low = clause.lower()
+        if any(p in low for p in ("tracks both", "cannot be sidestepped", "unsteppable")):
+            tracks_both = True
+            continue
+
+        found_tokens = [tok.upper() for tok in re.findall(r"\b(SWR|SWL|SSR|SSL)\b", clause, re.I)]
+        if "right sidewalk" in low or "sidewalk right" in low:
+            found_tokens.append("SWR")
+        if "left sidewalk" in low or "sidewalk left" in low:
+            found_tokens.append("SWL")
+        if ("right sidestep" in low or "sidestep right" in low) and "SSR" not in found_tokens:
+            found_tokens.append("SSR")
+        if ("left sidestep" in low or "sidestep left" in low) and "SSL" not in found_tokens:
+            found_tokens.append("SSL")
+
+        is_weak_clause = any(
+            kw in low
+            for kw in (
+                "weak",
+                "whiff",
+                "steppable",
+                "walkable",
+                "evad",
+                "avoid",
+                "loses to",
+                "can be sidestep",
+                "can be sidewalk",
+            )
+        )
+        is_track_clause = any(
+            kw in low
+            for kw in (
+                "track",
+                "catch",
+                "pseudo homing",
+                "pseudo-homing",
+            )
+        )
+
+        if is_weak_clause and not is_track_clause:
+            for tok in found_tokens:
+                _add_weak(tok)
+            if not found_tokens:
+                if "cw" in re.findall(r"\bcw\b", low):
+                    _add_weak("SSR")
+                if "ccw" in re.findall(r"\bccw\b", low):
+                    _add_weak("SSL")
+        elif is_track_clause:
+            has_cw = any(t in ("SSR", "SWR") for t in found_tokens) or "right" in low
+            has_ccw = any(t in ("SSL", "SWL") for t in found_tokens) or "left" in low
+            if has_cw and has_ccw:
+                tracks_both = True
+            elif has_cw:
+                tracked_cw = True
+            elif has_ccw:
+                tracked_ccw = True
+
+    if weak_tokens:
+        labels = [EVASION_TAG_LABELS_KO.get(t, t) for t in weak_tokens]
+        hint = f"{'·'.join(labels)} 회피"
+        cautions: list[str] = []
+        if tracked_cw and not any(t in weak_tokens for t in ("SSR", "SWR")):
+            cautions.append("시계(SSR) 추적 주의")
+        if tracked_ccw and not any(t in weak_tokens for t in ("SSL", "SWL")):
+            cautions.append("반시계(SSL) 추적 주의")
+        elif tracked_cw and "SSR" not in weak_tokens and "SWR" in weak_tokens:
+            cautions.append("SSR 추적 주의")
+        elif tracked_ccw and "SSL" not in weak_tokens and "SWL" in weak_tokens:
+            cautions.append("SSL 추적 주의")
+        if cautions:
+            hint += f" ({', '.join(cautions)})"
+        return {
+            "sidestep_hint": hint,
+            "sidestep_source": "wavu_notes",
+            "evasion_tags": weak_tokens,
+            "tracked_cw": tracked_cw,
+            "tracked_ccw": tracked_ccw,
+        }
+
+    if tracks_both:
+        return {
+            "sidestep_hint": "횡신 주의 (양쪽 추적)",
+            "sidestep_source": "wavu_notes",
+            "evasion_tags": ["TRACKS_BOTH"],
+            "tracked_cw": True,
+            "tracked_ccw": True,
+        }
+
+    if tracked_cw or tracked_ccw:
+        return {
+            "sidestep_hint": (
+                "반시계 횡신(CCW/SSL) 회피 (Wavu 시계 추적 주의)"
+                if tracked_cw
+                else "시계 횡신(CW/SSR) 회피 (Wavu 반시계 추적 주의)"
+            ),
+            "sidestep_source": "wavu_notes",
+            "evasion_tags": ["SSL"] if tracked_cw else ["SSR"],
+            "tracked_cw": tracked_cw,
+            "tracked_ccw": tracked_ccw,
+        }
+
+    return None
+
+
+def infer_sidestep_info(move: dict[str, Any], char_slug: str = "") -> dict[str, Any]:
+    """Infer sidestep/sidewalk recommendation and provenance using strict priority order."""
+    if move.get("is_homing"):
+        return {
+            "sidestep_hint": "횡신/횡보 불가 (호밍기)",
+            "sidestep_source": "homing",
+            "evasion_tags": ["TRACKS_BOTH"],
+            "evasion_note": "",
+        }
+
+    cw_val = move.get("tracks_cw")
+    ccw_val = move.get("tracks_ccw")
+
+    note_info = parse_sidestep_notes(move.get("notes"))
+    if note_info is not None:
+        # If notes only stated one-side tracking, check if numeric Cargo tracking catches the opposite side too
+        if note_info["evasion_tags"] == ["SSL"] and ccw_val is True:
+            return {
+                "sidestep_hint": "횡신 주의 (양쪽 추적)",
+                "sidestep_source": "wavu_notes",
+                "evasion_tags": ["TRACKS_BOTH"],
+                "evasion_note": "",
+            }
+        if note_info["evasion_tags"] == ["SSR"] and cw_val is True:
+            return {
+                "sidestep_hint": "횡신 주의 (양쪽 추적)",
+                "sidestep_source": "wavu_notes",
+                "evasion_tags": ["TRACKS_BOTH"],
+                "evasion_note": "",
+            }
+        return {
+            "sidestep_hint": note_info["sidestep_hint"],
+            "sidestep_source": "wavu_notes",
+            "evasion_tags": list(note_info["evasion_tags"]),
+            "evasion_note": "",
+        }
+
+    if cw_val is not None or ccw_val is not None:
+        if cw_val is True and ccw_val is True:
+            return {
+                "sidestep_hint": "횡신 주의 (양쪽 추적)",
+                "sidestep_source": "wavu_tracking",
+                "evasion_tags": ["TRACKS_BOTH"],
+                "evasion_note": "",
+            }
+        if cw_val is True:
+            return {
+                "sidestep_hint": "반시계 횡신(CCW/SSL) 회피 (Wavu 시계 추적)",
+                "sidestep_source": "wavu_tracking",
+                "evasion_tags": ["SSL"],
+                "evasion_note": "",
+            }
+        if ccw_val is True:
+            return {
+                "sidestep_hint": "시계 횡신(CW/SSR) 회피 (Wavu 반시계 추적)",
+                "sidestep_source": "wavu_tracking",
+                "evasion_tags": ["SSR"],
+                "evasion_note": "",
+            }
+        if cw_val is False and ccw_val is False:
+            return {
+                "sidestep_hint": "양쪽 횡신(SS) 회피 가능 (Wavu 선형 판정)",
+                "sidestep_source": "wavu_tracking",
+                "evasion_tags": ["BOTH_SS"],
+                "evasion_note": "",
+            }
+        if cw_val is False:
+            return {
+                "sidestep_hint": "시계 횡신(CW/SSR) 회피 가능 (Wavu 수치)",
+                "sidestep_source": "wavu_tracking",
+                "evasion_tags": ["SSR"],
+                "evasion_note": "",
+            }
+        if ccw_val is False:
+            return {
+                "sidestep_hint": "반시계 횡신(CCW/SSL) 회피 가능 (Wavu 수치)",
+                "sidestep_source": "wavu_tracking",
+                "evasion_tags": ["SSL"],
+                "evasion_note": "",
+            }
+
+    slug = (char_slug or "").strip().lower().replace("_", "-").replace(" ", "-")
+    default_entry = CHAR_DEFAULT_SIDESTEP.get(slug)
+    if default_entry is not None:
+        dir_code, _full = default_entry
+        prefix = "시계 방향(CW/SSR)" if dir_code == "cw" else "반시계 방향(CCW/SSL)"
+        return {
+            "sidestep_hint": f"{prefix} — 기술별 미확인 · 캐릭터 기본",
+            "sidestep_source": "char_default",
+            "evasion_tags": [],
+            "evasion_note": "",
+        }
+
+    return {
+        "sidestep_hint": "횡신 방향 미확인",
+        "sidestep_source": "unknown",
+        "evasion_tags": [],
+        "evasion_note": "",
     }
 
 
@@ -551,6 +937,10 @@ def parse_wavu_opponent_cargo(
             target_tokens[-1] if target_tokens else None
         )
 
+        tracks_cw_num, tracks_ccw_num = parse_wavu_tracking(
+            row.get("tracksLeft"), row.get("tracksRight")
+        )
+
         move_entry: dict[str, Any] = {
             "wavu_id": wavu_id,
             "command": display_cmd,
@@ -570,6 +960,8 @@ def parse_wavu_opponent_cargo(
             "ch_raw": ch_raw,
             "crush": crush,
             "notes": notes,
+            "tracks_cw": tracks_cw_num,
+            "tracks_ccw": tracks_ccw_num,
             "forces_defender_crouch": forces_defender_crouch,
             "opp_recovers_crouching": opp_recovers_crouching,
             "is_heat_engager": is_heat_engager,
@@ -588,6 +980,13 @@ def parse_wavu_opponent_cargo(
             "fallback_wavu_url": fallback_wavu_url,
             "fallback_okizeme_char_url": fallback_oki_url,
         }
+        ss_info = infer_sidestep_info(move_entry, character_names["okizeme_slug"])
+        move_entry.update(ss_info)
+        move_entry["block_hint"] = explain_frame_notation(
+            block_raw or (f"{on_block:+d}" if on_block is not None else ""),
+            is_block=True,
+        )
+        move_entry["hit_hint"] = explain_frame_notation(hit_raw, is_block=False)
         move_entry["visual_cues"] = extract_visual_cues(move_entry)
         parsed_moves.append(move_entry)
 
@@ -600,6 +999,7 @@ def parse_wavu_opponent_cargo(
         "okizeme_character_url": str(oki["character_url"]),
         "okizeme_available": bool(oki.get("available")),
         "okizeme_error": oki.get("error"),
+        "default_sidestep": get_default_sidestep_label(character_names["okizeme_slug"]),
         "total_moves": total,
         "matched_count": matched_count,
         "match_rate": match_rate,
@@ -616,7 +1016,7 @@ def fetch_opponent_moves(
         {
             "action": "cargoquery",
             "tables": "Move",
-            "fields": "id,input,parent,name,target,startup,block,hit,ch,crush,notes",
+            "fields": "id,input,parent,name,target,startup,block,hit,ch,crush,tracksLeft,tracksRight,notes",
             "where": f"id LIKE '{names['wavu_prefix']}-%'",
             "limit": "500",
             "format": "json",
@@ -646,11 +1046,12 @@ def _recommend_leo_punishes(
         return []
 
     target_stance = "ws" if guard_stance == "crouching" else "standing"
+    allowed_stances = ("ws", "crouching") if target_stance == "ws" else ("standing",)
     candidates = [
         m
         for m in leo_moves
         if m.get("can_punish") is True
-        and str(m.get("stance", "standing")).lower() == target_stance
+        and str(m.get("stance", "standing")).lower() in allowed_stances
         and int(m.get("startup", 999)) <= window
         and (
             not (target_stance == "standing" and opp_recovers_crouching)
@@ -707,11 +1108,37 @@ def build_matchup_prep(
     """Classify opponent moves into 5 visual-cue categories and map Leo punishes."""
     limit_val = int(limit)
     cap: int | None = None if limit_val <= 0 else limit_val
+    opp_names = resolve_character_names(opponent)
     display_name = (
         str(meta["opponent"])
         if meta and meta.get("opponent")
-        else resolve_character_names(opponent)["display"]
+        else opp_names["display"]
     )
+    char_slug = opp_names["okizeme_slug"]
+
+    def _finalize_row(move: dict[str, Any], counter_action: str) -> dict[str, Any]:
+        row = dict(move)
+        if not row.get("sidestep_hint") or not row.get("sidestep_source"):
+            ss_info = infer_sidestep_info(row, char_slug)
+            row.setdefault("sidestep_hint", ss_info["sidestep_hint"])
+            row.setdefault("sidestep_source", ss_info["sidestep_source"])
+            row.setdefault("evasion_tags", ss_info["evasion_tags"])
+            row.setdefault("evasion_note", ss_info.get("evasion_note", ""))
+        else:
+            row.setdefault("evasion_tags", [])
+            row.setdefault("evasion_note", "")
+
+        if "block_hint" not in row:
+            blk_val = row.get("on_block")
+            blk_raw_val = str(row.get("block_raw") or "").strip()
+            if not blk_raw_val and blk_val is not None:
+                blk_raw_val = f"{int(blk_val):+d}"
+            row["block_hint"] = explain_frame_notation(blk_raw_val, is_block=True)
+        if "hit_hint" not in row:
+            row["hit_hint"] = explain_frame_notation(row.get("hit_raw"), is_block=False)
+
+        row["counter_action"] = counter_action
+        return row
 
     # 1) Power Crush (Armor — 하얀 갑옷 이펙트), excluding universal Heat Burst (2+3 / hb)
     pc_candidates = [
@@ -732,6 +1159,15 @@ def build_matchup_prep(
     )[:cap]:
         blk = m.get("on_block")
         hl = m.get("hit_level")
+        ss_info = (
+            {
+                "sidestep_hint": m["sidestep_hint"],
+                "sidestep_source": m["sidestep_source"],
+            }
+            if m.get("sidestep_hint")
+            else infer_sidestep_info(m, char_slug)
+        )
+        ss_hint = str(ss_info["sidestep_hint"])
         if m.get("is_rage_art"):
             punishes = _recommend_leo_punishes(
                 blk if blk is not None else -15, leo_moves, guard_stance="standing"
@@ -752,9 +1188,11 @@ def build_matchup_prep(
                 opp_recovers_crouching=bool(m.get("opp_recovers_crouching")),
             )
             advice = f"가드 후 선자세 딜캐: {_format_punish_labels(punishes)}"
+        elif "불가" in ss_hint or "양쪽 추적" in ss_hint:
+            advice = f"가드 안전 — 하단(`db+4`/`qcf+1`) 또는 잡기 파훼 ({ss_hint})"
         else:
-            advice = "가드 안전 — 하단(`db+4`/`qcf+1`) 또는 잡기·횡신으로 파훼"
-        pc_rows.append({**m, "counter_action": advice})
+            advice = f"가드 안전 — {ss_hint} 또는 하단(`db+4`/`qcf+1`)·잡기"
+        pc_rows.append(_finalize_row(m, advice))
 
     # 2) Heat Engager (히트 발동기 — 히트 돌진 이펙트)
     he_candidates = [m for m in opponent_moves if m.get("is_heat_engager")]
@@ -783,7 +1221,7 @@ def build_matchup_prep(
             advice = f"안전 ({m.get('block_raw') or f'{blk:+d}'}, 딜캐 금지 — 가드 후 심리)"
         else:
             advice = "프레임 미정 — 판정 확인"
-        he_rows.append({**m, "counter_action": advice})
+        he_rows.append(_finalize_row(m, advice))
 
     # 3) Lows (하단 — 앉아 막고 기상 딜캐, -11F 이하)
     low_candidates = [
@@ -806,7 +1244,7 @@ def build_matchup_prep(
         blk = int(m["on_block"])
         punishes = _recommend_leo_punishes(blk, leo_moves, guard_stance="crouching")
         advice = f"앉아 막고 기상 딜캐: {_format_punish_labels(punishes)}"
-        low_rows.append({**m, "counter_action": advice})
+        low_rows.append(_finalize_row(m, advice))
 
     # 4) Standing Punishable (-10F or worse non-low, non-throw, non-PC, non-RA moves)
     stand_candidates = [
@@ -845,7 +1283,7 @@ def build_matchup_prep(
             )
             crouch_note = " (상대 앉아 회복·상단 제외)" if opp_crouch else ""
             advice = f"선자세 확정 딜캐{crouch_note}: {_format_punish_labels(punishes)}"
-        stand_rows.append({**m, "counter_action": advice})
+        stand_rows.append(_finalize_row(m, advice))
 
     # 5) Plus on Block (+1 or higher non-throw, excluding universal Heat Burst 2+3)
     plus_candidates = [
@@ -867,24 +1305,38 @@ def build_matchup_prep(
     )[:cap]:
         blk = int(m["on_block"])
         block_raw = str(m.get("block_raw") or f"+{blk}")
+        ss_info = (
+            {
+                "sidestep_hint": m["sidestep_hint"],
+                "sidestep_source": m["sidestep_source"],
+            }
+            if m.get("sidestep_hint")
+            else infer_sidestep_info(m, char_slug)
+        )
+        ss_hint = str(ss_info["sidestep_hint"])
         if block_raw.lower().endswith("g"):
-            advice = "가드 가능(+g) — 반격보다 가드 유지·횡신 대응"
+            if "불가" in ss_hint or "양쪽 추적" in ss_hint:
+                advice = f"가드 가능(+g) — 가드 유지 우선 ({ss_hint})"
+            else:
+                advice = f"가드 가능(+g) — 반격보다 가드 유지 · {ss_hint}"
         elif m.get("hit_level") == "high" and m.get("hit_count", 1) == 1:
             advice = f"단발 상단({block_raw}) — 발동/궤적 읽고 앉아 `ws+2` 역습 또는 가드"
         elif blk >= 6:
-            advice = f"강이득({block_raw}) — 절대 개기기 금지, 가드 고정"
+            advice = f"강이득({block_raw}) — 절대 개기기 금지, 가드 고정 ({ss_hint})"
         elif blk >= 4:
-            advice = f"중간 이득({block_raw}) — 기본 가드 유지 (카운터 주의)"
+            advice = f"중간 이득({block_raw}) — 기본 가드 유지 ({ss_hint})"
         else:
-            advice = f"소이득({block_raw}) — 가드 우선 (기습 횡신·백대시 간보기)"
-        plus_rows.append({**m, "counter_action": advice})
+            advice = f"소이득({block_raw}) — 가드 우선 · {ss_hint}"
+        plus_rows.append(_finalize_row(m, advice))
 
-    stats = meta or {
+    default_ss = get_default_sidestep_label(char_slug)
+    stats = dict(meta) if meta else {
         "opponent": display_name,
         "wavu_movelist_url": "",
-        "okizeme_character_url": f"{OKIZEME_BASE_URL}/database/{resolve_character_names(opponent)['okizeme_slug']}",
+        "okizeme_character_url": f"{OKIZEME_BASE_URL}/database/{char_slug}",
         "okizeme_available": any(m.get("video_source") == "okizeme" for m in opponent_moves),
         "okizeme_error": None,
+        "default_sidestep": default_ss,
         "total_moves": len(opponent_moves),
         "matched_count": sum(1 for m in opponent_moves if m.get("video_source") == "okizeme"),
         "match_rate": round(
@@ -894,6 +1346,7 @@ def build_matchup_prep(
         if opponent_moves
         else 0.0,
     }
+    stats.setdefault("default_sidestep", default_ss)
 
     return {
         "opponent": display_name,
@@ -940,11 +1393,13 @@ def render_matchup_prep_markdown(prep: dict[str, Any]) -> str:
         links.append(f"[Wavu Movelist]({stats['wavu_movelist_url']})")
     links_str = " | ".join(links) if links else "-"
 
+    default_ss = str(stats.get("default_sidestep") or get_default_sidestep_label(opp))
     limit_label = "전체" if int(prep["limit"]) <= 0 else f"{prep['limit']}개"
     lines: list[str] = [
         f"# 레오(Leo) vs {opp} 실전 파훼표 (시각 단서 · Okizeme 영상 연동)",
         "",
         f"- **출처 및 매칭:** {oki_status} | {links_str} | **카테고리당 최대:** {limit_label}",
+        f"- **기본 약점 횡신:** {default_ss} *(기술별 횡신 정보가 비어 있을 때만 기본값 폴백)*",
         "",
     ]
 
@@ -967,8 +1422,8 @@ def render_matchup_prep_markdown(prep: dict[str, Any]) -> str:
 
         lines.extend(
             [
-                "| 커맨드 | 기술명 | 판정/타수 | 발동 | 가드 | 히트 | 시각 단서 | 레오 대응 | 영상 |",
-                "|---|---|---|---:|---:|---:|---|---|---|",
+                "| 커맨드 | 기술명 | 판정/타수 | 발동 | 가드 | 히트 | 시각 단서 | 횡신/횡보 | 레오 대응 | 영상 |",
+                "|---|---|---|---:|---:|---:|---|---|---|---|",
             ]
         )
         for m in rows:
@@ -978,10 +1433,11 @@ def render_matchup_prep_markdown(prep: dict[str, Any]) -> str:
             )
             hit_str = m.get("hit_raw") or "-"
             cues_str = ", ".join(m.get("visual_cues") or []) or "-"
+            ss_str = str(m.get("sidestep_hint") or "-")
             name_str = m.get("name") or "-"
             lines.append(
                 f"| `{m['command']}` | {name_str} | {m['hit_levels_ko']} | "
-                f"{su_str} | {blk_str} | {hit_str} | {cues_str} | {m['counter_action']} | {_video_cell(m)} |"
+                f"{su_str} | {blk_str} | {hit_str} | {cues_str} | {ss_str} | {m['counter_action']} | {_video_cell(m)} |"
             )
         lines.append("")
 

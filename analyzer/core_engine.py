@@ -96,7 +96,7 @@ def evaluate_punish_opportunities(
             used_startup = int(move["startup"])
 
         guard_stance = str(event.get("guard_stance") or "standing").lower()
-        required_stance = "ws" if guard_stance == "crouching" else "standing"
+        allowed_stances = ("ws", "crouching") if guard_stance == "crouching" else ("standing",)
         opp_crouching = bool(event.get("opp_recover_crouching", False))
 
         eligible_moves = [
@@ -104,7 +104,7 @@ def evaluate_punish_opportunities(
             for m in sorted_moves
             if int(m.get("startup", 999)) <= punish_window
             and m.get("can_punish", True) is True
-            and str(m.get("stance", "standing")).lower() == required_stance
+            and str(m.get("stance", "standing")).lower() in allowed_stances
             and (
                 not opp_crouching
                 or str(m.get("first_hit_level") or m.get("hit_level") or "mid").lower() != "high"

@@ -88,12 +88,13 @@ def test_standing_vs_crouching_guard_punish_recommendations(
     assert "b+1+3" not in standing_recs
 
     crouch_13_recs = missed[1]["recommended_moves"]
-    assert crouch_13_recs == ["ws+4,1+2"]
+    assert crouch_13_recs == ["ws+4,1+2", "ws+1+2"]
     assert "1,2" not in crouch_13_recs
     assert "uf+1,2" not in crouch_13_recs
 
     crouch_15_recs = missed[2]["recommended_moves"]
     assert "ws+4,1+2" in crouch_15_recs
+    assert "ws+1+2" in crouch_15_recs
     assert "ws+2" in crouch_15_recs
     assert "iws+2" not in crouch_15_recs  # can_punish=False
 
@@ -158,7 +159,7 @@ def test_turn_extractor_crouching_blockstun_to_detect_missed_punishes(
     missed = detect_missed_punishes(turns, leo_moves_map)
     assert len(missed) == 1
     assert missed[0]["guard_stance"] == "crouching"
-    assert missed[0]["recommended_moves"] == ["ws+4,1+2"]
+    assert missed[0]["recommended_moves"] == ["ws+4,1+2", "ws+1+2"]
 
 
 def test_df3_hit_vs_ch_remark_separation(leo_moves: list[dict]) -> None:

@@ -18,14 +18,74 @@
         </div>
       </div>
 
-      <nav class="tab-nav" aria-label="주요 메뉴">
-        <button type="button" class="tab-btn active" data-tab="prep">파훼표 (Matchup Prep)</button>
-        <button type="button" class="tab-btn" data-tab="matchups">내 전적 &amp; 취약 매치업</button>
-        <button type="button" class="tab-btn" data-tab="cheatsheet">레오 치트시트</button>
-        <button type="button" class="tab-btn" data-tab="replay">리플레이 분석 (Demo / Phase 2)</button>
-      </nav>
+      <div class="header-actions">
+        <nav class="tab-nav" aria-label="주요 메뉴">
+          <button type="button" class="tab-btn active" data-tab="prep">파훼표 (Matchup Prep)</button>
+          <button type="button" class="tab-btn" data-tab="matchups">내 전적 &amp; 취약 매치업</button>
+          <button type="button" class="tab-btn" data-tab="cheatsheet">레오 치트시트</button>
+          <button type="button" class="tab-btn" data-tab="replay">리플레이 분석 (Demo / Phase 2)</button>
+        </nav>
+        <button
+          type="button"
+          id="legendToggleBtn"
+          class="btn btn-legend"
+          aria-expanded="false"
+          aria-controls="notationLegendPanel"
+        >표기법 레전드 (?)</button>
+      </div>
     </div>
   </header>
+
+  <section id="notationLegendPanel" class="legend-drawer hidden" aria-label="철권 표기법 · 프레임 · 횡신 레전드">
+    <div class="legend-inner">
+      <div class="legend-grid">
+        <div class="legend-card">
+          <h3>1) 방향 · 버튼 · 자세</h3>
+          <p class="legend-row">
+            <strong>방향:</strong>
+            <code>f</code>(앞/6) · <code>b</code>(뒤/4) · <code>d</code>(아래/2) · <code>u</code>(위/8) ·
+            <code>df</code>(앞아래/3) · <code>db</code>(뒤아래/1) · <code>uf</code>(앞위/9) · <code>n</code>(중립) ·
+            <code>대문자 F/DF</code>(길게 유지)
+          </p>
+          <p class="legend-row">
+            <strong>버튼:</strong>
+            <code>1</code>(왼손 LP) · <code>2</code>(오른손 RP) · <code>3</code>(왼발 LK) · <code>4</code>(오른발 RK)
+          </p>
+          <p class="legend-row">
+            <strong>자세:</strong>
+            <code>ws</code>(기상) · <code>FC</code>(앉은 상태) · <code>ff</code>(대시) · <code>qcf</code>(↓↘→) ·
+            <code>H.</code>(히트 전용) · <code>R.</code>(레이지 아츠)
+          </p>
+        </div>
+
+        <div class="legend-card">
+          <h3>2) 프레임 기호</h3>
+          <p class="legend-row">
+            <code>+g</code>(가드 가능 유리 — 개기면 피격, 막기는 가능) ·
+            <code>a</code>(공중/띄우기·날림) ·
+            <code>d</code>(바닥 다운) ·
+            <code>c</code>(강제 앉힘)
+          </p>
+          <p class="legend-row">
+            <code>(+숫자)</code>(거리 밀림 감안 실질 이득) ·
+            <code>-10 이하</code>(확정 딜캐 구간: 선자세 10F~15F / 앉음 ws 11F~15F)
+          </p>
+        </div>
+
+        <div class="legend-card">
+          <h3>3) 횡신(SS) · 횡보(SW) 방향</h3>
+          <p class="legend-row">
+            <code>SS</code>(짧게 1회 횡신) vs <code>SW</code>(길게 돌기 — 횡신 잡는 기술 회피용)
+          </p>
+          <p class="legend-row">
+            <strong>시계(CW / SSR·SWR)</strong> = 1P 기준 <strong>아래(화면 앞)</strong> / 2P 기준 위
+            <br />
+            <strong>반시계(CCW / SSL·SWL)</strong> = 1P 기준 <strong>위(화면 뒤)</strong> / 2P 기준 아래
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
 
   <main class="main-shell">
     <!-- =========================================================
@@ -174,6 +234,19 @@
                 </div>
               </div>
 
+              <div class="detail-frame-hints">
+                <p><span class="hint-k">가드 풀이:</span> <span id="detailBlockHint">-</span></p>
+                <p><span class="hint-k">히트 풀이:</span> <span id="detailHitHint">-</span></p>
+              </div>
+
+              <div class="detail-sidestep-box">
+                <div class="sidestep-head-row">
+                  <span class="detail-label">횡신/횡보 대응</span>
+                  <span id="detailSidestepSourceBadge" class="badge badge-ss-default">미확인</span>
+                </div>
+                <p id="detailSidestepText" class="sidestep-hint-text">-</p>
+              </div>
+
               <div class="detail-cues-row">
                 <span class="detail-label">시각 단서</span>
                 <div id="detailCues" class="cue-badges"></div>
@@ -182,6 +255,31 @@
               <div class="detail-counter-box">
                 <span class="detail-label">레오 실전 대응</span>
                 <p id="detailCounterText">-</p>
+              </div>
+
+              <div id="evasionTagEditor" class="evasion-tag-editor">
+                <div class="evasion-editor-head">
+                  <span class="detail-label">내 실측 횡신/횡보 태깅 (DB 저장)</span>
+                  <span id="evasionSaveStatus" class="evasion-save-status"></span>
+                </div>
+                <div id="evasionTagButtons" class="tag-toggle-row" role="group" aria-label="실측 횡신/횡보 태그 선택">
+                  <button type="button" class="tag-toggle-btn" data-tag="SSR">SSR 시계횡신</button>
+                  <button type="button" class="tag-toggle-btn" data-tag="SWR">SWR 시계횡보</button>
+                  <button type="button" class="tag-toggle-btn" data-tag="SSL">SSL 반시계횡신</button>
+                  <button type="button" class="tag-toggle-btn" data-tag="SWL">SWL 반시계횡보</button>
+                  <button type="button" class="tag-toggle-btn" data-tag="TRACKS_BOTH">양쪽 추적(횡 불가)</button>
+                </div>
+                <input
+                  id="evasionNoteInput"
+                  type="text"
+                  class="search-input evasion-note-input"
+                  placeholder="한 줄 메모 (예: -2F에서 SWR 회피, SS는 피격)..."
+                  maxlength="160"
+                />
+                <div class="evasion-editor-actions">
+                  <button type="button" id="saveEvasionTagBtn" class="btn btn-primary btn-sm">저장</button>
+                  <button type="button" id="resetEvasionTagBtn" class="btn btn-ghost btn-sm">초기화</button>
+                </div>
               </div>
 
               <div id="videoExternalLinks" class="detail-ext-links"></div>
@@ -384,12 +482,12 @@
 
       <div class="panel-card">
         <div class="card-head">
-          <h2>레오 주력기 23종 전체 프레임 DB</h2>
+          <h2 id="leoAllMovesHeading">레오 주력기 24종 전체 프레임 DB</h2>
           <span id="leoMetaSpan" class="card-sub"></span>
         </div>
         <div class="filter-bar">
           <div id="leoStanceFilter" class="pill-row">
-            <button type="button" class="pill-btn active" data-filter="all">전체 (23)</button>
+            <button type="button" class="pill-btn active" data-filter="all" id="leoAllCountBtn">전체 (24)</button>
             <button type="button" class="pill-btn" data-filter="punish">확정 딜캐기</button>
             <button type="button" class="pill-btn" data-filter="tracking">CW/CCW 추적기</button>
             <button type="button" class="pill-btn" data-filter="low">하단</button>
