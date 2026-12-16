@@ -10,7 +10,7 @@ tekken8_analyzer/
 ├── data/
 │   ├── schema.sql                  # SQLite3 테이블 및 제약 조건 정의 (matches, raw_frames, turn_events, online_matches, move_evasion_notes)
 │   ├── leo_tactical_overrides.json # 비정형 전술 속성(자세/딜캐 가능 여부/CW·CCW 추적·약점, 난이도) 오버라이드
-│   ├── leo_moves.json              # Wavu Wiki/TekkenDocs 원천 데이터와 전술 속성이 병합된 레오 DB (24종)
+│   ├── leo_moves.json              # Wavu Wiki/TekkenDocs 원천 데이터와 전술 속성이 병합된 레오 DB (25종)
 │   └── leo_moves_meta.json         # 프레임 데이터 동기화 소스 URL, 패치 버전, 동기화 시각 메타데이터
 ├── db/
 │   ├── __init__.py
@@ -60,7 +60,7 @@ tekken8_analyzer/
 ### 1. `data/` & `db/`
 - **`data/schema.sql`**: `matches`, `raw_frames`, `turn_events`(`guard_stance` 포함), `online_matches`, `move_evasion_notes`(사용자 실측 `SSR/SWR/SSL/SWL` 영구 저장) 테이블을 정의합니다. 동일 매치 내 프레임 중복 저장 방지를 위해 `raw_frames`에 `UNIQUE(match_id, game_frame_count)` 제약을 적용했습니다.
 - **`db/database.py`**: `init_db(db_path)`로 외래키(`PRAGMA foreign_keys = ON`)와 스키마를 초기화하고, `upsert_online_match` / `get_online_matches`, `get_evasion_notes` / `upsert_evasion_note` / `delete_evasion_note`를 제공합니다.
-- **`data/leo_tactical_overrides.json` & `data/leo_moves.json`**: 레오의 실전 주력기 및 핵심 딜캐기(`1,4`, `2,2`, `uf+1,2`, `f+2,2`, `b+2,1+2`, 13F 기상 딜캐 `ws+1+2` 늑고고 등 총 24개)의 원천 프레임 수치(`on_hit_raw`, `on_ch_raw`, `damage`), `stance`(`standing`/`ws`), `can_punish`, `max_reach`, `tracking_source`(`wavu_wiki`/`manual_override`)를 병합해 저장합니다.
+- **`data/leo_tactical_overrides.json` & `data/leo_moves.json`**: 레오의 실전 주력기 및 핵심 딜캐기(`1,4`, `2,2`, `uf+1,2`, `f+2,2`, `b+2,1+2`, 13F 기상 딜캐 `ws+1+2` 늑고고, 16F 원거리 딜캐·히트 인게이저 `db+2,4` 배참권용각 등 총 25개)의 원천 프레임 수치(`on_hit_raw`, `on_ch_raw`, `damage`), `stance`(`standing`/`ws`), `can_punish`, `max_reach`, `tracking_source`(`wavu_wiki`/`manual_override`)를 병합해 저장합니다.
 
 ### 2. `parser/`
 - **`move_classifier.py`**: 기술을 7개 전술 기능군으로 분류(`classify_move`), 실행 난이도 필터링(`filter_practical_moves`), CW/CCW 횡신 추적기 추천(`recommend_step_counter`), 방어 횡신 추천(`recommend_defensive_step`)을 제공합니다.
@@ -76,10 +76,10 @@ tekken8_analyzer/
 
 ### 4. `ui/` (로컬 웹 GUI)
 - 추가 패키지·외부 CDN 없이 `http.server.ThreadingHTTPServer`와 단일 페이지 다크 테마 프론트엔드(`index.html`, `styles.css`, `app.js`)로 동작합니다.
-- **4개 탭 + 표기법 레전드 구성:** 상단 접이식 `표기법 레전드 (?)`(방향·버튼·자세 / 프레임 기호 / SS·SW 방향), `파훼표 (Matchup Prep)`(프레임 툴팁 · 출처별 횡신 배지 · 우측 고정 540p Okizeme 영상 플레이어 · 실측 `SSR/SWR/SSL/SWL` SQLite 태깅), `내 전적 & 취약 매치업`(Wavu Wank 동기화, 파훼표 바로 열기, SVG `μ` 그래프), `레오 치트시트`(선자세/기상 딜캐 + 24종 전체 DB), `리플레이 분석 (Demo / Phase 2)`.
+- **4개 탭 + 표기법 레전드 구성:** 상단 접이식 `표기법 레전드 (?)`(방향·버튼·자세 / 프레임 기호 / SS·SW 방향), `파훼표 (Matchup Prep)`(프레임 툴팁 · 출처별 횡신 배지 · 우측 고정 540p Okizeme 영상 플레이어 · 실측 `SSR/SWR/SSL/SWL` SQLite 태깅), `내 전적 & 취약 매치업`(Wavu Wank 동기화, 파훼표 바로 열기, SVG `μ` 그래프), `레오 치트시트`(선자세/기상 딜캐 + 25종 전체 DB), `리플레이 분석 (Demo / Phase 2)`.
 
 ### 5. `scripts/sync_frame_data.py` (프레임 데이터 동기화)
-- 1순위 Wavu Wiki(Cargo API `tracksLeft -> tracks_cw` / `tracksRight -> tracks_ccw` 연동 → HTML movelist 폴백), 2순위 TekkenDocs API 순으로 레오 프레임 데이터를 조회해 `data/leo_tactical_overrides.json`과 커맨드 기준으로 병합합니다.
+- 1순위 Wavu Wiki(Cargo API `tracksLeft -> tracks_ccw` / `tracksRight -> tracks_cw` 연동 → HTML movelist 폴백), 2순위 TekkenDocs API 순으로 레오 프레임 데이터를 조회해 `data/leo_tactical_overrides.json`과 커맨드 기준으로 병합합니다.
 - 동기화 결과는 `data/leo_moves.json`에 저장되며, 출처 URL·패치 버전·동기화 시각은 `data/leo_moves_meta.json`에 기록됩니다.
 
 ```bash

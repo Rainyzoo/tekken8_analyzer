@@ -1064,9 +1064,9 @@
           : m.tracks_cw && m.tracks_ccw
           ? "CW + CCW"
           : m.tracks_cw
-          ? "CW (시계)"
+          ? "CW (시계/SSL)"
           : m.tracks_ccw
-          ? "CCW (반시계)"
+          ? "CCW (반시계/SSR)"
           : "-";
 
         const hitCh = `${m.on_hit >= 0 ? "+" : ""}${m.on_hit} / CH ${m.on_ch >= 0 ? "+" : ""}${m.on_ch}`;

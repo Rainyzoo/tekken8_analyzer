@@ -31,10 +31,10 @@
     "name": "좌장",
     "stance": "standing",
     "can_punish": false,
-    "tracks_cw": true,
-    "tracks_ccw": false,
-    "weak_to_cw": false,
-    "weak_to_ccw": true,
+    "tracks_cw": false,
+    "tracks_ccw": true,
+    "weak_to_cw": true,
+    "weak_to_ccw": false,
     "execution_difficulty": 1
   },
   {
@@ -106,10 +106,10 @@
     "name": "파황권",
     "stance": "standing",
     "can_punish": false,
-    "tracks_cw": true,
-    "tracks_ccw": false,
-    "weak_to_cw": false,
-    "weak_to_ccw": true,
+    "tracks_cw": false,
+    "tracks_ccw": true,
+    "weak_to_cw": true,
+    "weak_to_ccw": false,
     "execution_difficulty": 2
   },
   {
@@ -118,10 +118,10 @@
     "name": "질풍권",
     "stance": "standing",
     "can_punish": false,
-    "tracks_cw": false,
-    "tracks_ccw": true,
-    "weak_to_cw": true,
-    "weak_to_ccw": false,
+    "tracks_cw": true,
+    "tracks_ccw": false,
+    "weak_to_cw": false,
+    "weak_to_ccw": true,
     "execution_difficulty": 2
   },
   {
@@ -130,10 +130,10 @@
     "name": "파산고",
     "stance": "standing",
     "can_punish": false,
-    "tracks_cw": true,
-    "tracks_ccw": false,
-    "weak_to_cw": false,
-    "weak_to_ccw": true,
+    "tracks_cw": false,
+    "tracks_ccw": true,
+    "weak_to_cw": true,
+    "weak_to_ccw": false,
     "execution_difficulty": 3
   },
   {
@@ -155,10 +155,10 @@
     "stance": "ws",
     "can_punish": true,
     "max_reach": 2.15,
-    "tracks_cw": false,
-    "tracks_ccw": true,
-    "weak_to_cw": true,
-    "weak_to_ccw": false,
+    "tracks_cw": true,
+    "tracks_ccw": false,
+    "weak_to_cw": false,
+    "weak_to_ccw": true,
     "execution_difficulty": 2
   },
   {
@@ -180,10 +180,10 @@
     "name": "쌍장 (파워 크러시)",
     "stance": "standing",
     "can_punish": false,
-    "tracks_cw": true,
-    "tracks_ccw": false,
-    "weak_to_cw": false,
-    "weak_to_ccw": true,
+    "tracks_cw": false,
+    "tracks_ccw": true,
+    "weak_to_cw": true,
+    "weak_to_ccw": false,
     "execution_difficulty": 1
   },
   {
@@ -304,5 +304,19 @@
     "weak_to_cw": true,
     "weak_to_ccw": true,
     "execution_difficulty": 1
+  },
+  {
+    "move_id": 125,
+    "command": "db+2,4",
+    "wavu_id": "Leo-db+2,4",
+    "name": "배참권용각",
+    "stance": "standing",
+    "can_punish": true,
+    "max_reach": 2.7,
+    "tracks_cw": false,
+    "tracks_ccw": false,
+    "weak_to_cw": true,
+    "weak_to_ccw": true,
+    "execution_difficulty": 2
   }
 ]

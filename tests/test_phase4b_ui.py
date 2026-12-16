@@ -305,7 +305,7 @@ def test_api_matchups_sync_cheatsheet_and_replay_demo(tmp_path: Path) -> None:
         # /api/leo-cheatsheet
         st_cs, cs = _get_json(host, port, "/api/leo-cheatsheet")
         assert st_cs == 200
-        assert cs["total_moves"] >= 24
+        assert cs["total_moves"] >= 25
         assert len(cs["standing_punishers"]) >= 5
         assert len(cs["ws_punishers"]) >= 3
         assert "remarks" in cs["moves"][0]

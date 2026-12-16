@@ -251,7 +251,7 @@ def test_leo_moves_json_completeness_and_schema() -> None:
     moves = json.loads(raw_text)
 
     assert isinstance(moves, list)
-    assert len(moves) >= 24
+    assert len(moves) >= 25
 
     required_fields = {
         "move_id": int,
@@ -330,6 +330,7 @@ def test_leo_moves_json_completeness_and_schema() -> None:
         "uf+1,2",
         "f+2,2",
         "b+2,1+2",
+        "db+2,4",
     }
     assert expected_commands.issubset(commands)
 
@@ -380,7 +381,7 @@ def test_classify_move_all_seven_buckets(leo_moves: list[dict]) -> None:
 
 def test_filter_practical_moves(leo_moves: list[dict]) -> None:
     practical_default = filter_practical_moves(leo_moves)
-    assert len(practical_default) == 21
+    assert len(practical_default) == 22
     assert all(m["execution_difficulty"] <= 3 for m in practical_default)
     assert all(m["command"] not in {"b+1+3", "db+3", "iws+2"} for m in practical_default)
 
@@ -395,17 +396,19 @@ def test_filter_practical_moves(leo_moves: list[dict]) -> None:
 def test_recommend_step_counter_cw_and_ccw(leo_moves: list[dict]) -> None:
     cw_counters = recommend_step_counter(leo_moves, "cw", max_startup=18)
     cw_commands = [m["command"] for m in cw_counters]
-    assert cw_commands == ["df+3", "b+1,4", "qcf+1"]
-    assert "b+1+4" not in cw_commands  # 19F > 18F
-    assert "1+2" not in cw_commands  # 22F > 18F
+    assert cw_commands == ["ws+4,1+2", "ff+2", "df+3"]
+    assert "b+1+4" not in cw_commands
+    assert "1+2" not in cw_commands
     assert [m["startup"] for m in cw_counters] == sorted(
         m["startup"] for m in cw_counters
     )
 
     ccw_counters = recommend_step_counter(leo_moves, "CCW", max_startup=18)
     ccw_commands = [m["command"] for m in ccw_counters]
-    assert ccw_commands == ["ws+4,1+2", "ff+2", "df+3"]
+    assert ccw_commands == ["df+3", "b+1,4", "qcf+1"]
+    assert "b+1+4" not in ccw_commands  # 19F > 18F
     assert "db+4" not in ccw_commands  # 20F > 18F
+    assert "1+2" not in ccw_commands  # 22F > 18F
 
     with pytest.raises(ValueError):
         recommend_step_counter(leo_moves, "left")
@@ -415,8 +418,8 @@ def test_recommend_defensive_step(leo_moves: list[dict]) -> None:
     by_command = {m["command"]: m for m in leo_moves}
 
     # Slight disadvantage (-2): step toward weak side
-    assert recommend_defensive_step(-2, by_command["ff+2"]) == "sidestep_cw"
-    assert recommend_defensive_step(-2, by_command["b+1,4"]) == "sidestep_ccw"
+    assert recommend_defensive_step(-2, by_command["ff+2"]) == "sidestep_ccw"
+    assert recommend_defensive_step(-2, by_command["b+1,4"]) == "sidestep_cw"
     assert recommend_defensive_step(-3, by_command["df+1"]) == "sidestep_cw"
 
     # Moderate disadvantage (-4 to -5): step_guard when opponent move has weak side
@@ -590,7 +593,7 @@ def test_audit_reasoning_unjustified_risk_autopilot_and_valid_read(
             "outcome": "whiffed",
             "opp_last_block_adv": None,
         },
-        # 3: Out-of-range attack that actually hit (e.g. ff+2 advancing) -> valid_read
+        # 3: Out-of-range attack that actually hit (e.g. ff+2 advancing, tracks CW/SSL) -> valid_read
         {
             "turn_id": 4,
             "match_id": "m_audit",
@@ -598,7 +601,7 @@ def test_audit_reasoning_unjustified_risk_autopilot_and_valid_read(
             "distance": 2.9,
             "p1_move_id": 110,
             "p1_action_type": "attack",
-            "opp_step_dir": "ccw",
+            "opp_step_dir": "cw",
             "outcome": "hit",
             "opp_last_block_adv": None,
         },
@@ -636,7 +639,7 @@ def test_audit_reasoning_unjustified_risk_autopilot_and_valid_read(
             "outcome": "blocked_plus",
             "opp_last_block_adv": None,
         },
-        # 7: Same move b+1,4 (109) in a NEW match_id resets streak -> valid_read
+        # 7: Same move b+1,4 (109, tracks CCW/SSR) in a NEW match_id resets streak -> valid_read
         {
             "turn_id": 8,
             "match_id": "m_other",
@@ -644,7 +647,7 @@ def test_audit_reasoning_unjustified_risk_autopilot_and_valid_read(
             "distance": 1.5,
             "p1_move_id": 109,
             "p1_action_type": "attack",
-            "opp_step_dir": "cw",
+            "opp_step_dir": "ccw",
             "outcome": "hit",
             "opp_last_block_adv": None,
         },

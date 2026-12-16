@@ -35,15 +35,15 @@ def leo_moves() -> list[dict]:
 
 
 def test_parse_wavu_tracking_direction_mapping() -> None:
-    # tracksLeft tracks defender's SSR (CW); tracksRight tracks defender's SSL (CCW)
+    # tracksLeft tracks defender's SSR (CCW); tracksRight tracks defender's SSL (CW)
     cw, ccw = sync.parse_wavu_tracking("14", "0")
-    assert (cw, ccw) == (True, False)
+    assert (cw, ccw) == (False, True)
 
     cw2, ccw2 = sync.parse_wavu_tracking("0", "14")
-    assert (cw2, ccw2) == (False, True)
+    assert (cw2, ccw2) == (True, False)
 
     cw_hom, ccw_hom = sync.parse_wavu_tracking("homing", None)
-    assert (cw_hom, ccw_hom) == (True, None)
+    assert (cw_hom, ccw_hom) == (None, True)
 
 
 def test_leo_moves_four_corrections_applied(leo_moves: list[dict]) -> None:

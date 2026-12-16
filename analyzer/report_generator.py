@@ -124,12 +124,14 @@ def _extract_special_remarks(move: dict[str, Any]) -> str:
         tags.append("클린 히트(+2)")
     if "balcony break" in notes_lower:
         tags.append("발코니 브레이크")
+    if command == "db+2,4":
+        return "히트 발동기 / 벽꽝 / 중-상 1타 확인(히트 컨펌) · 2타 상단 앉기 주의 / 원거리 딜캐"
     if command == "ws+1+2":
         tags.append("13F 기상 딜캐 / 적중 후 1+2 섬전(LTG) 획득 / 벽꽝 가능 / CD.1+2 대체 입력")
     elif "ltg" in notes_lower:
         tags.append("번개(LTG) 연계")
     if "whiffs vs ssl" in notes_lower:
-        tags.append("반시계 횡신 약점")
+        tags.append("시계 횡신(SSL) 약점")
     if "jail from 1st block" in notes_lower:
         tags.append("1타 가드 시 2타 연속 가드")
 
@@ -236,8 +238,8 @@ def generate_static_leo_cheatsheet(
 
     for label, group in (
         ("양방향 (호밍)", homing_moves),
-        ("시계 (CW)", cw_moves),
-        ("반시계 (CCW)", ccw_moves),
+        ("시계 (CW/SSL)", cw_moves),
+        ("반시계 (CCW/SSR)", ccw_moves),
     ):
         for move in group:
             lines.append(
@@ -266,6 +268,7 @@ def generate_static_leo_cheatsheet(
         ("선자세 14F 히트 인게이저 / 좌장 CH", "b+2,1+2"),
         ("선자세 15F 띄우기", "df+2"),
         ("선자세 15F 컷킥", "uf+4"),
+        ("선자세 16F 원거리 딜캐 / 히트 인게이저", "db+2,4"),
         ("기상 11F 히트 인게이저", "ws+4,1+2"),
         ("기상 13F 딜캐 (섬전/벽꽝)", "ws+1+2"),
         ("기상 15F 띄우기", "ws+2"),

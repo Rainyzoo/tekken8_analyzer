@@ -69,64 +69,65 @@ CHARACTER_ALIASES: dict[str, dict[str, str]] = {
 }
 
 # General character weak-side fallback chart keyed by okizeme_slug.
-# Value: (direction 'cw'|'ccw', display label)
+# Value: (direction 'cw'|'ccw'|'both', display label)
+# Tekken top-down standard: CW = SSL/SWL (1P Up), CCW = SSR/SWR (1P Down).
 CHAR_DEFAULT_SIDESTEP: dict[str, tuple[str, str]] = {
-    "alisa": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
-    "anna": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
-    "armor-king": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
-    "asuka": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
-    "azucena": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
-    "bryan": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
-    "claudio": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
-    "clive": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
-    "devil-jin": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
-    "dragunov": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
-    "eddy": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
-    "fahkumram": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
-    "feng": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
-    "heihachi": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
-    "hwoarang": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
-    "jack-8": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
-    "jin": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
-    "jun": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
-    "kazuya": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
-    "king": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
-    "kuma": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
-    "lars": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
-    "law": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
-    "lee": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
-    "leo": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
-    "leroy": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
-    "lidia": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
-    "lili": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
-    "miary-zo": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
-    "nina": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
-    "panda": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
-    "paul": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
-    "raven": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
-    "reina": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
-    "shaheen": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
-    "steve": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
-    "victor": ("cw", "시계 방향 (CW/SSR — 1P 기준 아래)"),
-    "xiaoyu": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
-    "yoshimitsu": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
-    "zafina": ("ccw", "반시계 방향 (CCW/SSL — 1P 기준 위)"),
+    "alisa": ("ccw", "반시계 방향 (CCW/SSR — 1P 기준 아래)"),
+    "anna": ("ccw", "반시계 방향 (CCW/SSR — 1P 기준 아래)"),
+    "armor-king": ("ccw", "반시계 방향 (CCW/SSR — 1P 기준 아래)"),
+    "asuka": ("cw", "시계 방향 (CW/SSL — 1P 기준 위)"),
+    "azucena": ("cw", "시계 방향 (CW/SSL — 1P 기준 위)"),
+    "bryan": ("ccw", "반시계 방향 (CCW/SSR — 1P 기준 아래)"),
+    "claudio": ("cw", "시계 방향 (CW/SSL — 1P 기준 위)"),
+    "clive": ("cw", "시계 방향 (CW/SSL — 1P 기준 위)"),
+    "devil-jin": ("cw", "시계 방향 (CW/SSL — 1P 기준 위)"),
+    "dragunov": ("ccw", "반시계 방향 (CCW/SSR — 1P 기준 아래)"),
+    "eddy": ("cw", "시계 방향 (CW/SSL — 1P 기준 위)"),
+    "fahkumram": ("cw", "시계 방향 (CW/SSL — 1P 기준 위)"),
+    "feng": ("ccw", "반시계 방향 (CCW/SSR — 1P 기준 아래)"),
+    "heihachi": ("ccw", "반시계 방향 (CCW/SSR — 1P 기준 아래)"),
+    "hwoarang": ("cw", "시계 방향 (CW/SSL — 1P 기준 위)"),
+    "jack-8": ("ccw", "반시계 방향 (CCW/SSR — 1P 기준 아래)"),
+    "jin": ("ccw", "반시계 방향 (CCW/SSR — 1P 기준 아래)"),
+    "jun": ("ccw", "반시계 방향 (CCW/SSR — 1P 기준 아래)"),
+    "kazuya": ("cw", "시계 방향 (CW/SSL — 1P 기준 위)"),
+    "king": ("ccw", "반시계 방향 (CCW/SSR — 1P 기준 아래)"),
+    "kuma": ("cw", "시계 방향 (CW/SSL — 1P 기준 위)"),
+    "lars": ("ccw", "반시계 방향 (CCW/SSR — 1P 기준 아래)"),
+    "law": ("ccw", "반시계 방향 (CCW/SSR — 1P 기준 아래)"),
+    "lee": ("ccw", "반시계 방향 (CCW/SSR — 1P 기준 아래)"),
+    "leo": ("cw", "시계 방향 (CW/SSL — 1P 기준 위)"),
+    "leroy": ("both", "양쪽 (기술별 상이 — 실측 권장)"),
+    "lidia": ("ccw", "반시계 방향 (CCW/SSR — 1P 기준 아래)"),
+    "lili": ("ccw", "반시계 방향 (CCW/SSR — 1P 기준 아래)"),
+    "miary-zo": ("cw", "시계 방향 (CW/SSL — 1P 기준 위)"),
+    "nina": ("ccw", "반시계 방향 (CCW/SSR — 1P 기준 아래)"),
+    "panda": ("cw", "시계 방향 (CW/SSL — 1P 기준 위)"),
+    "paul": ("ccw", "반시계 방향 (CCW/SSR — 1P 기준 아래)"),
+    "raven": ("cw", "시계 방향 (CW/SSL — 1P 기준 위)"),
+    "reina": ("cw", "시계 방향 (CW/SSL — 1P 기준 위)"),
+    "shaheen": ("cw", "시계 방향 (CW/SSL — 1P 기준 위)"),
+    "steve": ("ccw", "반시계 방향 (CCW/SSR — 1P 기준 아래)"),
+    "victor": ("ccw", "반시계 방향 (CCW/SSR — 1P 기준 아래)"),
+    "xiaoyu": ("ccw", "반시계 방향 (CCW/SSR — 1P 기준 아래)"),
+    "yoshimitsu": ("ccw", "반시계 방향 (CCW/SSR — 1P 기준 아래)"),
+    "zafina": ("cw", "시계 방향 (CW/SSL — 1P 기준 위)"),
 }
 
 EVASION_TAG_LABELS_KO: dict[str, str] = {
-    "SSR": "시계 횡신(SSR)",
-    "SWR": "시계 횡보(SWR)",
-    "SSL": "반시계 횡신(SSL)",
-    "SWL": "반시계 횡보(SWL)",
+    "SSR": "반시계 횡신(SSR)",
+    "SWR": "반시계 횡보(SWR)",
+    "SSL": "시계 횡신(SSL)",
+    "SWL": "시계 횡보(SWL)",
     "BOTH_SS": "양방향 횡신",
     "TRACKS_BOTH": "양쪽 추적",
 }
 
 USER_EVASION_TAG_LABELS_KO: dict[str, str] = {
-    "SSR": "시계(SSR)",
-    "SWR": "시계 횡보(SWR)",
-    "SSL": "반시계(SSL)",
-    "SWL": "반시계 횡보(SWL)",
+    "SSR": "반시계(SSR)",
+    "SWR": "반시계 횡보(SWR)",
+    "SSL": "시계(SSL)",
+    "SWL": "시계 횡보(SWL)",
     "BOTH_SS": "양방향 횡신",
     "TRACKS_BOTH": "양쪽 추적",
 }
@@ -337,9 +338,9 @@ def parse_sidestep_notes(notes: str | None) -> dict[str, Any] | None:
                 _add_weak(tok)
             if not found_tokens:
                 if "cw" in re.findall(r"\bcw\b", low):
-                    _add_weak("SSR")
-                if "ccw" in re.findall(r"\bccw\b", low):
                     _add_weak("SSL")
+                if "ccw" in re.findall(r"\bccw\b", low):
+                    _add_weak("SSR")
         elif is_track_clause:
             has_cw = any(t in ("SSR", "SWR") for t in found_tokens) or "right" in low
             has_ccw = any(t in ("SSL", "SWL") for t in found_tokens) or "left" in low
@@ -376,9 +377,9 @@ def parse_sidestep_notes(notes: str | None) -> dict[str, Any] | None:
     if tracked_cw or tracked_ccw:
         return {
             "sidestep_hint": (
-                "반시계 횡신(SSL) · Wavu"
+                "시계 횡신(SSL) · Wavu"
                 if tracked_cw
-                else "시계 횡신(SSR) · Wavu"
+                else "반시계 횡신(SSR) · Wavu"
             ),
             "sidestep_source": "wavu_notes",
             "evasion_tags": ["SSL"] if tracked_cw else ["SSR"],
@@ -405,14 +406,14 @@ def infer_sidestep_info(move: dict[str, Any], char_slug: str = "") -> dict[str, 
     note_info = parse_sidestep_notes(move.get("notes"))
     if note_info is not None:
         # If notes only stated one-side tracking, check if numeric Cargo tracking catches the opposite side too
-        if note_info["evasion_tags"] == ["SSL"] and ccw_val is True:
+        if note_info["evasion_tags"] == ["SSL"] and cw_val is True:
             return {
                 "sidestep_hint": "양쪽 추적 · Wavu",
                 "sidestep_source": "wavu_notes",
                 "evasion_tags": ["TRACKS_BOTH"],
                 "evasion_note": "",
             }
-        if note_info["evasion_tags"] == ["SSR"] and cw_val is True:
+        if note_info["evasion_tags"] == ["SSR"] and ccw_val is True:
             return {
                 "sidestep_hint": "양쪽 추적 · Wavu",
                 "sidestep_source": "wavu_notes",
@@ -436,16 +437,16 @@ def infer_sidestep_info(move: dict[str, Any], char_slug: str = "") -> dict[str, 
             }
         if cw_val is True:
             return {
-                "sidestep_hint": "반시계(SSL) · Wavu",
+                "sidestep_hint": "반시계(SSR) · Wavu",
                 "sidestep_source": "wavu_tracking",
-                "evasion_tags": ["SSL"],
+                "evasion_tags": ["SSR"],
                 "evasion_note": "",
             }
         if ccw_val is True:
             return {
-                "sidestep_hint": "시계(SSR) · Wavu",
+                "sidestep_hint": "시계(SSL) · Wavu",
                 "sidestep_source": "wavu_tracking",
-                "evasion_tags": ["SSR"],
+                "evasion_tags": ["SSL"],
                 "evasion_note": "",
             }
         if cw_val is False and ccw_val is False:
@@ -457,16 +458,16 @@ def infer_sidestep_info(move: dict[str, Any], char_slug: str = "") -> dict[str, 
             }
         if cw_val is False:
             return {
-                "sidestep_hint": "시계(SSR) · Wavu",
+                "sidestep_hint": "시계(SSL) · Wavu",
                 "sidestep_source": "wavu_tracking",
-                "evasion_tags": ["SSR"],
+                "evasion_tags": ["SSL"],
                 "evasion_note": "",
             }
         if ccw_val is False:
             return {
-                "sidestep_hint": "반시계(SSL) · Wavu",
+                "sidestep_hint": "반시계(SSR) · Wavu",
                 "sidestep_source": "wavu_tracking",
-                "evasion_tags": ["SSL"],
+                "evasion_tags": ["SSR"],
                 "evasion_note": "",
             }
 
@@ -474,7 +475,12 @@ def infer_sidestep_info(move: dict[str, Any], char_slug: str = "") -> dict[str, 
     default_entry = CHAR_DEFAULT_SIDESTEP.get(slug)
     if default_entry is not None:
         dir_code, _full = default_entry
-        hint = "시계(SSR) · 미확인" if dir_code == "cw" else "반시계(SSL) · 미확인"
+        if dir_code == "both":
+            hint = "양쪽(기술별 상이) · 미확인"
+        elif dir_code == "cw":
+            hint = "시계(SSL) · 미확인"
+        else:
+            hint = "반시계(SSR) · 미확인"
         return {
             "sidestep_hint": hint,
             "sidestep_source": "char_default",
