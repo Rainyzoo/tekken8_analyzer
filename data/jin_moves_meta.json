@@ -1,0 +1,18 @@
+{
+  "character": "Jin",
+  "source_name": "Wavu Wiki",
+  "source_url": "https://wavu.wiki/t/Jin_movelist",
+  "api_url": "https://wavu.wiki/w/api.php?action=cargoquery&tables=Move&fields=id%2Cinput%2Cparent%2Cname%2Ctarget%2Cstartup%2Creach%2Cblock%2Chit%2Cch%2Cdamage%2Ccrush%2CtracksLeft%2CtracksRight%2Cnotes&where=id+LIKE+%27Jin-%25%27&limit=500&format=json",
+  "patch_version": "3.03.01",
+  "source_last_modified": "2026-09-27T13:21:09Z",
+  "fetched_at": "2026-12-17T11:28:36+00:00",
+  "move_count": 110,
+  "punishable_count": 53,
+  "punish_window_counts": {
+    "10F": 6,
+    "11~12F": 18,
+    "13F": 11,
+    "14F": 7,
+    "15F+": 11
+  }
+}

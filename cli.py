@@ -1479,6 +1479,62 @@ def main(argv: list[str] | None = None) -> int:
         help="Disable non-attack and <=2F input-buffer filtering during calibration capture",
     )
 
+    cal_opp_parser = subparsers.add_parser(
+        "calibrate-opponent",
+        help="Interactively capture Tekken 8 internal move_ids for an opponent character (e.g. Jin)",
+    )
+    cal_opp_parser.add_argument(
+        "--char",
+        default="Jin",
+        help="Opponent character name (default: Jin -> data/jin_moves.json)",
+    )
+    cal_opp_parser.add_argument(
+        "--offsets",
+        default=str(DEFAULT_OFFSETS_PATH),
+        help=f"Path to memory_offsets.ini (default: {DEFAULT_OFFSETS_PATH})",
+    )
+    cal_opp_parser.add_argument(
+        "--moves-path",
+        default=None,
+        help="Path to opponent moves JSON (default: data/<char>_moves.json)",
+    )
+    cal_opp_parser.add_argument(
+        "--output",
+        default=None,
+        help="Path to output game move_ids JSON (default: data/<char>_game_move_ids.json)",
+    )
+    cal_opp_parser.add_argument(
+        "--only",
+        default=None,
+        help="Calibrate a single specific opponent command only (e.g. --only d+2 or --only f,n,d,df+4)",
+    )
+    cal_opp_parser.add_argument(
+        "--missing-only",
+        action="store_true",
+        help="Only prompt for opponent moves not yet mapped in the output JSON",
+    )
+    cal_opp_parser.add_argument(
+        "--punishable-only",
+        action="store_true",
+        help="Filter calibration targets to punishable moves (-10F or worse on block) only",
+    )
+    cal_opp_parser.add_argument(
+        "--side",
+        choices=("p1", "p2"),
+        default="p2",
+        help="Which player slot is executing the opponent's moves in Practice Mode (default: p2)",
+    )
+    cal_opp_parser.add_argument(
+        "--patch",
+        default=None,
+        help="Optional patch tag to store in output JSON (default: existing patch or 3.03.06)",
+    )
+    cal_opp_parser.add_argument(
+        "--raw",
+        action="store_true",
+        help="Disable non-attack and <=2F input-buffer filtering during calibration capture",
+    )
+
     find_offsets_parser = subparsers.add_parser(
         "find-offsets",
         help="Scan Tekken 8 (Polaris-Win64-Shipping.exe) read-only in Practice Mode to locate updated patch offsets",
@@ -1628,6 +1684,19 @@ def main(argv: list[str] | None = None) -> int:
             patch_tag=args.patch,
             raw=args.raw,
         )
+    elif args.command == "calibrate-opponent":
+        return run_calibrate_opponent(
+            character=args.char,
+            offsets_path=args.offsets,
+            moves_path=args.moves_path,
+            output_path=args.output,
+            only_command=args.only,
+            missing_only=args.missing_only,
+            punishable_only=args.punishable_only,
+            side=args.side,
+            patch_tag=args.patch,
+            raw=args.raw,
+        )
     elif args.command == "find-offsets":
         return run_find_offsets(
             offsets_path=args.offsets,
@@ -1768,6 +1837,70 @@ def run_calibrate_leo(
             output_path=output_path,
             only_command=only_command,
             missing_only=missing_only,
+            patch_tag=patch_tag,
+            raw=raw,
+        )
+    return 0
+
+
+def run_calibrate_opponent(
+    *,
+    character: str = "Jin",
+    offsets_path: str | Path,
+    moves_path: str | Path | None = None,
+    output_path: str | Path | None = None,
+    only_command: str | None = None,
+    missing_only: bool = False,
+    punishable_only: bool = False,
+    side: str = "p2",
+    patch_tag: str | None = None,
+    raw: bool = False,
+    backend: Any = None,
+) -> int:
+    """Attach read-only to Tekken 8 Practice Mode and calibrate opponent move_ids (supports --punishable-only)."""
+    import re
+    from collector.calibrator import run_calibration_session
+    from collector.memory_reader import Tekken8MemoryReader
+    from collector.offsets import load_memory_offsets
+
+    slug = re.sub(r"[^a-z0-9]+", "_", character.strip().lower()).strip("_")
+    data_dir = Path(__file__).resolve().parent / "data"
+    resolved_moves_path = Path(moves_path) if moves_path else (data_dir / f"{slug}_moves.json")
+    resolved_output_path = (
+        Path(output_path) if output_path else (data_dir / f"{slug}_game_move_ids.json")
+    )
+
+    if not resolved_moves_path.is_file():
+        raise FileNotFoundError(
+            f"Opponent moves DB not found: {resolved_moves_path}. "
+            f"Run 'python3 scripts/sync_frame_data.py --char {character}' first."
+        )
+
+    offsets = load_memory_offsets(offsets_path)
+    opp_moves = load_moves(resolved_moves_path)
+    reader = Tekken8MemoryReader(offsets, backend=backend, warn_fn=print)
+
+    filter_note = "딜캐 가능(-10F↓) 전용" if punishable_only else "전체 수록 기술"
+    print(
+        f"[calibrate-opponent:{character}] '{offsets.process_name}' 읽기 전용 연결 시도 중... "
+        f"(DB: {resolved_moves_path}, 출력: {resolved_output_path}, 대상: {filter_note}, 슬롯: {side.upper()})"
+    )
+    with reader:
+        print(
+            f"[calibrate-opponent:{character}] 연결 성공! 모듈 베이스=0x{reader.backend.get_module_base():X}."
+        )
+        _pe_meta, pe_warning = reader.check_binary_version()
+        if pe_warning:
+            print(pe_warning)
+        run_calibration_session(
+            reader,
+            leo_moves=opp_moves,
+            output_path=resolved_output_path,
+            character=character,
+            player=side,
+            only_command=only_command,
+            missing_only=missing_only,
+            punishable_only=punishable_only,
             patch_tag=patch_tag,
             raw=raw,
         )

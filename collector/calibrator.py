@@ -94,13 +94,15 @@ class _NonBlockingLineReader:
         return None
 
 
-def _is_calibrator_attack(snap: FrameSnapshot, *, raw: bool) -> bool:
-    p1_id = int(snap.get("p1_move_id") or 0)
-    if p1_id <= 0 or p1_id in UNIVERSAL_IDLE_MOVE_IDS:
+def _is_calibrator_attack(
+    snap: FrameSnapshot, *, raw: bool, player: str = "p1"
+) -> bool:
+    mid = int(snap.get(f"{player}_move_id") or 0)
+    if mid <= 0 or mid in UNIVERSAL_IDLE_MOVE_IDS:
         return False
     if raw:
         return True
-    return is_attack_frame(snap, player="p1")
+    return is_attack_frame(snap, player=player)
 
 
 def extract_attack_sequence_from_snapshots(
@@ -109,6 +111,7 @@ def extract_attack_sequence_from_snapshots(
     min_hold_frames: int = DEFAULT_MIN_HOLD_FRAMES,
     idle_settle_frames: int = DEFAULT_IDLE_SETTLE_FRAMES,
     raw: bool = False,
+    player: str = "p1",
 ) -> list[CapturedMoveHit]:
     """Extract the first complete attack sequence from a stream of FrameSnapshots.
 
@@ -146,24 +149,24 @@ def extract_attack_sequence_from_snapshots(
             continue
         last_fc = fc
 
-        is_atk = _is_calibrator_attack(snap, raw=raw)
+        is_atk = _is_calibrator_attack(snap, raw=raw, player=player)
         if is_atk:
-            p1_id = int(snap["p1_move_id"])
-            startup = int(snap.get("p1_attack_startup") or 0)
-            recovery = int(snap.get("p1_recovery") or 0)
+            move_id = int(snap[f"{player}_move_id"])
+            startup = int(snap.get(f"{player}_attack_startup") or 0)
+            recovery = int(snap.get(f"{player}_recovery") or 0)
             idle_start_fc = None
             idle_samples = 0
             in_sequence = True
 
             if pending is None:
                 pending = {
-                    "move_id": p1_id,
+                    "move_id": move_id,
                     "start_frame": fc,
                     "last_frame": fc,
                     "attack_startup": startup,
                     "recovery": recovery,
                 }
-            elif int(pending["move_id"]) == p1_id:
+            elif int(pending["move_id"]) == move_id:
                 pending["last_frame"] = fc
                 if startup > int(pending["attack_startup"]):
                     pending["attack_startup"] = startup
@@ -175,7 +178,7 @@ def extract_attack_sequence_from_snapshots(
                     captured.append(_finalize_segment(pending, fc - 1))
                 # Otherwise discard <=2F simultaneous-input buffer
                 pending = {
-                    "move_id": p1_id,
+                    "move_id": move_id,
                     "start_frame": fc,
                     "last_frame": fc,
                     "attack_startup": startup,
@@ -207,6 +210,7 @@ def capture_move_sequence(
     idle_settle_frames: int = DEFAULT_IDLE_SETTLE_FRAMES,
     timeout_sec: float | None = 60.0,
     raw: bool = False,
+    player: str = "p1",
     poll_command_fn: Callable[[], str | None] | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> tuple[str, list[CapturedMoveHit]]:
@@ -259,29 +263,29 @@ def capture_move_sequence(
                 fc = int(snap["frame_count"])
                 if last_fc != fc:
                     last_fc = fc
-                    is_atk = _is_calibrator_attack(snap, raw=raw)
+                    is_atk = _is_calibrator_attack(snap, raw=raw, player=player)
 
                     # Ensure we wait for neutral/non-attack first if previous move is still finishing
                     if not ready_after_idle:
                         if not is_atk:
                             ready_after_idle = True
                     elif is_atk:
-                        p1_id = int(snap["p1_move_id"])
-                        startup = int(snap.get("p1_attack_startup") or 0)
-                        recovery = int(snap.get("p1_recovery") or 0)
+                        move_id = int(snap[f"{player}_move_id"])
+                        startup = int(snap.get(f"{player}_attack_startup") or 0)
+                        recovery = int(snap.get(f"{player}_recovery") or 0)
                         idle_start_fc = None
                         idle_samples = 0
                         in_sequence = True
 
                         if pending is None:
                             pending = {
-                                "move_id": p1_id,
+                                "move_id": move_id,
                                 "start_frame": fc,
                                 "last_frame": fc,
                                 "attack_startup": startup,
                                 "recovery": recovery,
                             }
-                        elif int(pending["move_id"]) == p1_id:
+                        elif int(pending["move_id"]) == move_id:
                             pending["last_frame"] = fc
                             if startup > int(pending["attack_startup"]):
                                 pending["attack_startup"] = startup
@@ -292,7 +296,7 @@ def capture_move_sequence(
                             if raw or span >= hold_threshold:
                                 captured.append(_finalize(pending, fc - 1))
                             pending = {
-                                "move_id": p1_id,
+                                "move_id": move_id,
                                 "start_frame": fc,
                                 "last_frame": fc,
                                 "attack_startup": startup,
@@ -318,37 +322,49 @@ def capture_move_sequence(
         return "quit", []
 
 
+def _is_move_punishable(move: dict[str, Any]) -> bool:
+    if "is_punishable" in move:
+        return bool(move["is_punishable"])
+    on_block = move.get("on_block")
+    return on_block is not None and int(on_block) <= -10
+
+
 def select_calibration_targets(
-    leo_moves: list[dict[str, Any]],
+    moves: list[dict[str, Any]],
     existing_mappings: dict[str, dict[str, Any]],
     *,
     only_command: str | None = None,
     missing_only: bool = False,
+    punishable_only: bool = False,
 ) -> list[dict[str, Any]]:
-    """Filter Leo moves for calibration based on --only and --missing-only flags."""
+    """Filter moves for calibration based on --only, --missing-only, and --punishable-only flags."""
     if only_command:
         needle = _normalize_command_key(only_command)
-        matched = [
-            mv
-            for mv in leo_moves
-            if _normalize_command_key(str(mv.get("command") or "")) == needle
-        ]
+        matched: list[dict[str, Any]] = []
+        for mv in moves:
+            keys = [_normalize_command_key(str(mv.get("command") or ""))]
+            for alias in mv.get("aliases") or []:
+                keys.append(_normalize_command_key(str(alias)))
+            if needle in keys:
+                matched.append(mv)
         if not matched:
-            available = ", ".join(str(m.get("command") or "") for m in leo_moves)
+            available = ", ".join(str(m.get("command") or "") for m in moves[:25])
             raise ValueError(
-                f"Unknown Leo command {only_command!r}. Available: {available}"
+                f"Unknown command {only_command!r}. Sample available: {available}"
             )
         return matched
 
+    pool = [mv for mv in moves if _is_move_punishable(mv)] if punishable_only else list(moves)
+
     if missing_only:
         existing_keys = {_normalize_command_key(cmd) for cmd in existing_mappings}
-        return [
+        pool = [
             mv
-            for mv in leo_moves
+            for mv in pool
             if _normalize_command_key(str(mv.get("command") or "")) not in existing_keys
         ]
 
-    return list(leo_moves)
+    return pool
 
 
 def _format_captured_hits(hits: list[CapturedMoveHit]) -> str:
@@ -369,8 +385,11 @@ def run_calibration_session(
     *,
     leo_moves: list[dict[str, Any]],
     output_path: str | Path = DEFAULT_GAME_MOVE_IDS_PATH,
+    character: str = "Leo",
+    player: str = "p1",
     only_command: str | None = None,
     missing_only: bool = False,
+    punishable_only: bool = False,
     patch_tag: str | None = None,
     interval: float = 0.016,
     min_hold_frames: int = DEFAULT_MIN_HOLD_FRAMES,
@@ -382,7 +401,7 @@ def run_calibration_session(
     poll_command_fn: Callable[[], str | None] | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
-    """Run interactive calibration loop across Leo moves, saving after every confirmed entry."""
+    """Run interactive calibration loop across character moves, saving after every confirmed entry."""
     store = load_game_move_ids(output_path)
     mappings: dict[str, dict[str, Any]] = dict(store.get("mappings", {}))
     resolved_patch = (
@@ -396,9 +415,11 @@ def run_calibration_session(
         mappings,
         only_command=only_command,
         missing_only=missing_only,
+        punishable_only=punishable_only,
     )
+    tag = "calibrate-leo" if character.lower() == "leo" else f"calibrate-opponent:{character}"
     if not targets:
-        output_fn("[calibrate-leo] 캘리브레이션할 대상 기술이 없습니다 (모두 매핑 완료).")
+        output_fn(f"[{tag}] 캘리브레이션할 대상 기술이 없습니다 (모두 매핑 완료).")
         return {
             "saved_count": 0,
             "skipped_count": 0,
@@ -422,11 +443,17 @@ def run_calibration_session(
         name = str(move.get("name") or "")
         existing = mappings.get(cmd)
         existing_hint = f" [기존: {existing['move_ids']}]" if existing else ""
+        blk_label = move.get("block_raw") or f"-{move.get('punish_window')}"
+        punish_tag = (
+            f" [{blk_label} / {move.get('punish_stance', 'standing')}]"
+            if move.get("is_punishable")
+            else ""
+        )
 
         while True:
             output_fn(
-                f"[{idx}/{total}] {cmd} ({name}){existing_hint} — "
-                "연습 모드에서 이 기술을 1회 입력한 뒤 잠시 멈추세요 "
+                f"[{idx}/{total}] {cmd} ({name or '-'}){punish_tag}{existing_hint} — "
+                f"연습 모드({player.upper()})에서 이 기술을 1회 입력한 뒤 잠시 멈추세요 "
                 "(건너뛰기: s + Enter / 종료: q + Enter)"
             )
             status, hits = capture_move_sequence(
@@ -436,13 +463,14 @@ def run_calibration_session(
                 idle_settle_frames=idle_settle_frames,
                 timeout_sec=timeout_sec,
                 raw=raw,
+                player=player,
                 poll_command_fn=poll_fn,
                 sleep_fn=sleep_fn,
             )
 
             if status == "quit":
                 output_fn(
-                    f"[calibrate-leo] 사용자 종료 — 지금까지 저장된 항목({len(mappings)}종)이 유지됩니다."
+                    f"[{tag}] 사용자 종료 — 지금까지 저장된 항목({len(mappings)}종)이 유지됩니다."
                 )
                 return {
                     "saved_count": saved_count,
@@ -495,11 +523,13 @@ def run_calibration_session(
                     "move_ids": dedup_ids,
                     "primary_move_id": dedup_ids[-1],
                 }
-                payload = {
+                payload: dict[str, Any] = {
                     "patch": resolved_patch,
                     "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                     "mappings": mappings,
                 }
+                if character.lower() != "leo":
+                    payload["character"] = character
                 save_game_move_ids(payload, output_path)
                 saved_count += 1
                 output_fn(f"  -> 저장 완료: {cmd} = {dedup_ids} ({output_path})")
@@ -513,7 +543,7 @@ def run_calibration_session(
                 break
             if decision in ("q", "quit"):
                 output_fn(
-                    f"[calibrate-leo] 사용자 종료 — 지금까지 저장된 항목({len(mappings)}종)이 유지됩니다."
+                    f"[{tag}] 사용자 종료 — 지금까지 저장된 항목({len(mappings)}종)이 유지됩니다."
                 )
                 return {
                     "saved_count": saved_count,
@@ -524,7 +554,7 @@ def run_calibration_session(
                 }
 
     output_fn(
-        f"\n[calibrate-leo] 완료! 이번 세션 저장 {saved_count}종 / 건너뜀 {skipped_count}종 "
+        f"\n[{tag}] 완료! 이번 세션 저장 {saved_count}종 / 건너뜀 {skipped_count}종 "
         f"(전체 매핑 {len(mappings)}/{len(leo_moves)}종, 파일: {output_path})"
     )
     return {

@@ -358,6 +358,7 @@ class UIAppState:
             },
             "category_meta": category_meta,
             "categories": formatted_categories,
+            "punish_by_window": prep.get("punish_by_window", {}),
             "counts": counts,
             "total_listed": sum(counts.values()),
         }

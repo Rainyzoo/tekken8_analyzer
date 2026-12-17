@@ -13,6 +13,8 @@ tekken8_analyzer/
 │   ├── leo_moves.json              # Wavu Wiki/TekkenDocs 원천 데이터와 전술 속성이 병합된 레오 DB (25종)
 │   ├── leo_moves_meta.json         # 프레임 데이터 동기화 소스 URL, 패치 버전, 동기화 시각 메타데이터
 │   ├── leo_game_move_ids.json      # 연습 모드 실측 Tekken 8 내부 move_id 매핑 (sync_frame_data.py로 덮어쓰지 않음)
+│   ├── jin_moves.json              # Wavu Wiki 기준 진(Jin) 딜캐 가능 기술(-10F↓) 100% 전수 + 핵심 주력기 DB (110종)
+│   ├── jin_moves_meta.json         # 진 프레임 데이터 동기화 메타 및 딜캐 프레임 구간별 통계
 │   └── memory_offsets.ini          # T8-FrameOfDestruction 기반 Tekken 8 읽기 전용 메모리 오프셋
 ├── db/
 │   ├── __init__.py
@@ -46,11 +48,11 @@ tekken8_analyzer/
 │   ├── offsets.py                  # memory_offsets.ini 16진수 파싱, GitHub 동기화, .bak 백업 갱신
 │   ├── memory_reader.py            # Windows ReadProcessMemory 읽기 전용 리더, PE 버전 체크, 포인터 체인 진단, opponent_side 안전 검증
 │   ├── offset_finder.py            # 패치 대응 읽기 전용 오프셋 자동 탐색기 (AoB .text 스캔 + 라이브 링버퍼 스캔)
-│   ├── calibrator.py               # 연습 모드 레오 25종 주력기 대화형 move_id 캘리브레이터 (비공격/<=2F 버퍼 필터링)
+│   ├── calibrator.py               # 연습 모드 레오/상대(진 등) 대화형 move_id 캘리브레이터 (--punishable-only, 비공격/<=2F 필터)
 │   └── recorder.py                 # 실시간 move_id 프로브(--raw/--debug), 포인터 진단 포매터, 60Hz SQLite 녹화기
 ├── scripts/
 │   ├── __init__.py
-│   └── sync_frame_data.py          # Wavu Wiki(Cargo API tracksLeft/Right·damage 연동) / TekkenDocs 프레임 데이터 동기화
+│   └── sync_frame_data.py          # Wavu Wiki/TekkenDocs 레오 및 상대(--char Jin 딜캐기 100% 전수) 프레임 데이터 동기화
 ├── tests/
 │   ├── __init__.py
 │   ├── test_phase1.py              # Phase 1 코어 엔진 및 DB 제약 검증 pytest 단위 테스트
@@ -64,8 +66,9 @@ tekken8_analyzer/
 │   ├── test_phase4d.py             # Phase 4-D 기술 사용 빈도 프로파일러, 미등록 move_id 매핑 및 UI 필터 테스트
 │   ├── test_phase5a_probe.py       # Phase 5-A 읽기 전용 메모리 프로브 및 리플레이 녹화기 테스트
 │   ├── test_phase5b_offset_finder.py # Phase 5-B PE 버전 불일치 감지 및 읽기 전용 오프셋 탐색기 테스트
-│   └── test_phase5c_calibration.py # Phase 5-C 레오 move_id 캘리브레이션, 비공격/1-2F 노이즈 필터, opponent_side 안전 검증 테스트
-├── cli.py                          # 치트시트, 데모, sync-wank, matchups, prep, ui, probe, calibrate-leo, find-offsets, record CLI
+│   ├── test_phase5c_calibration.py # Phase 5-C 레오 move_id 캘리브레이션, 비공격/1-2F 노이즈 필터, opponent_side 안전 검증 테스트
+│   └── test_phase5d_jin_punish.py  # Phase 5-D 진 딜캐 가능 기술 100% 전수 수록, 레오 기상/서서 반격, calibrate-opponent 테스트
+├── cli.py                          # 치트시트, 데모, sync-wank, matchups, prep, ui, probe, calibrate-leo, calibrate-opponent, find-offsets, record CLI
 └── README.md
 ```
 
@@ -87,7 +90,7 @@ tekken8_analyzer/
 - **`report_generator.py`**: `generate_static_leo_cheatsheet`와 `generate_match_report`를 통해 일반 히트/CH(`on_hit_raw`/`on_ch_raw`)가 분리된 비고, 선자세·앉아 가드 구분 딜캐 표, 기술 사용 빈도 TOP 10 & 미등록 `move_id` 섹션을 포함한 종합 매치 리포트를 생성합니다.
 - **`tracker/wavu_wank_client.py`**: `normalize_fight_id`, `parse_wank_payload`, `fetch_player_history`로 Wavu Wank(`wank.wavu.wiki`)의 PS5 Tekken Fight ID 플레이어 레이팅(`μ`, `σ²`) 및 온라인 매치 전적을 수집·파싱합니다.
 - **`analyzer/matchup_analyzer.py`**: `analyze_matchups`와 `generate_matchup_report`로 캐릭터별 승률, 공동 순위를 포함한 취약 매치업 Top N, 상대 레이팅 5구간 손익(`Δμ`), 최근 N전 vs 전체·시간순 구간 추세, 풀세트(3:2 / 2:3) 클러치 승률, 동일 상대 연전(1판차 vs 2판차 vs 3판차+) 적응력을 분석합니다.
-- **`analyzer/matchup_prep.py`**: `fetch_opponent_moves`, `fetch_okizeme_videos`, `infer_sidestep_info`, `explain_frame_notation`, `build_matchup_prep`, `render_matchup_prep_markdown`으로 상대 기술의 한글 판정/타수·시각 단서·프레임 기호 한글 풀이·SS/SW 자동 파싱 및 출처 분리·레오 확정 딜캐·Okizeme.gg 영상 링크를 통합한 5개 카테고리 실전 파훼표를 생성합니다.
+- **`analyzer/matchup_prep.py`**: `fetch_opponent_moves`, `fetch_okizeme_videos`, `infer_sidestep_info`, `explain_frame_notation`, `build_matchup_prep`, `render_matchup_prep_markdown`으로 상대 기술의 한글 판정/타수·시각 단서·프레임 기호 한글 풀이·SS/SW 자동 파싱 및 출처 분리·레오 확정 딜캐·프레임 구간별 전체 딜캐 표(`10F`~`15F+`)·Okizeme.gg 영상 링크를 통합한 실전 파훼표를 생성합니다.
 
 ### 4. `ui/` (로컬 웹 GUI)
 - 추가 패키지·외부 CDN 없이 `http.server.ThreadingHTTPServer`와 단일 페이지 다크 테마 프론트엔드(`index.html`, `styles.css`, `app.js`)로 동작합니다.
@@ -95,10 +98,11 @@ tekken8_analyzer/
 
 ### 5. `scripts/sync_frame_data.py` (프레임 데이터 동기화)
 - 1순위 Wavu Wiki(Cargo API `tracksLeft -> tracks_ccw` / `tracksRight -> tracks_cw` 연동 → HTML movelist 폴백), 2순위 TekkenDocs API 순으로 레오 프레임 데이터를 조회해 `data/leo_tactical_overrides.json`과 커맨드 기준으로 병합합니다.
-- 동기화 결과는 `data/leo_moves.json`에 저장되며, 출처 URL·패치 버전·동기화 시각은 `data/leo_moves_meta.json`에 기록됩니다.
+- `--char Jin` 지정 시 Wavu Wiki Cargo에서 진의 모든 딜캐 가능 기술(`-10F` 이하 100% 전수)과 핵심 주력기를 조회해 레오 확정 반격(`leo_punish`, `punish_stance`, `punish_window`, `punish_note`)과 함께 `data/jin_moves.json`에 저장합니다.
 
 ```bash
 python3 scripts/sync_frame_data.py
+python3 scripts/sync_frame_data.py --char Jin
 ```
 
 ## CLI 사용법
@@ -115,6 +119,9 @@ py cli.py probe --offsets data/memory_offsets.ini --db data/tekken8.db --debug
 
 # [Windows PC 전용] 연습 모드(1P 레오)에서 25종 주력기 실제 move_id 대화형 캘리브레이션 (--missing-only / --only df+1 지원)
 py cli.py calibrate-leo --offsets data/memory_offsets.ini --output data/leo_game_move_ids.json --missing-only
+
+# [Windows PC 전용] 연습 모드에서 상대(예: 진) 딜캐 가능 기술(-10F↓) move_id 캘리브레이션
+py cli.py calibrate-opponent --char Jin --punishable-only --missing-only --side p2
 
 # [Windows PC 전용] 패치 후 연습 모드 상태에서 읽기 전용 오프셋 자동 탐색 및 .bak 백업 후 INI 갱신
 py cli.py find-offsets --offsets data/memory_offsets.ini --radius-mb 16 --write

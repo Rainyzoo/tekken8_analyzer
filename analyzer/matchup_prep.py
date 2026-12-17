@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import html
 import json
+from pathlib import Path
 import re
 import urllib.error
 import urllib.parse
@@ -12,12 +13,17 @@ import urllib.request
 from typing import Any
 
 from scripts.sync_frame_data import (
+    PUNISH_BUCKET_ORDER,
+    classify_punish_bucket,
     clean_frame_raw,
     clean_notes,
+    compute_leo_punish_for_move,
+    parse_block_punish_info,
     parse_first_int,
     parse_wavu_tracking,
 )
 
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 WAVU_API_URL = "https://wavu.wiki/w/api.php"
 OKIZEME_BASE_URL = "https://okizeme.gg"
 USER_AGENT = "tekken8-analyzer/1.0 (+https://github.com/Rainyzoo/tekken8_analyzer)"
@@ -1100,6 +1106,244 @@ def _variant_penalty(command: str) -> int:
     return 0
 
 
+def load_local_character_moves(
+    character: str,
+    *,
+    data_dir: str | Path | None = None,
+) -> list[dict[str, Any]] | None:
+    """Load pre-synced local character DB (e.g. data/jin_moves.json) if available."""
+    slug = re.sub(r"[^a-z0-9]+", "_", character.strip().lower()).strip("_")
+    if not slug or slug == "leo":
+        return None
+    base_dir = Path(data_dir) if data_dir is not None else (PROJECT_ROOT / "data")
+    candidate = base_dir / f"{slug}_moves.json"
+    if not candidate.is_file():
+        return None
+    with candidate.open("r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    return data if isinstance(data, list) else None
+
+
+def _convert_local_move_to_prep_row(
+    local_move: dict[str, Any],
+    char_names: dict[str, str],
+) -> dict[str, Any]:
+    """Convert a data/<char>_moves.json record into a matchup_prep-compatible move dict."""
+    wavu_id = str(local_move.get("wavu_id") or "")
+    wavu_url = (
+        f"https://wavu.wiki/t/{char_names['wavu_page']}_movelist#{urllib.parse.quote(wavu_id)}"
+        if wavu_id
+        else f"https://wavu.wiki/t/{char_names['wavu_page']}_movelist"
+    )
+    oki_char_url = f"{OKIZEME_BASE_URL}/database/{char_names['okizeme_slug']}"
+    target_str = str(local_move.get("target") or local_move.get("hit_level") or "mid")
+    target_tokens = _tokenize_target(target_str)
+    hit_levels_ko = format_hit_levels_ko(target_tokens) if target_tokens else str(local_move.get("hit_level") or "-")
+
+    row: dict[str, Any] = {
+        "wavu_id": wavu_id,
+        "command": str(local_move.get("command") or ""),
+        "aliases": list(local_move.get("aliases") or []),
+        "name": str(local_move.get("name") or ""),
+        "parent_command": local_move.get("parent_command"),
+        "target_raw": target_str,
+        "hit_levels_ko": hit_levels_ko,
+        "hit_level": str(local_move.get("hit_level") or "mid"),
+        "first_hit_level": str(local_move.get("first_hit_level") or local_move.get("hit_level") or "mid"),
+        "hit_count": max(1, len(target_tokens)),
+        "startup": local_move.get("startup"),
+        "startup_raw": str(local_move.get("startup_raw") or f"i{local_move.get('startup', '')}"),
+        "on_block": local_move.get("on_block"),
+        "block_raw": str(local_move.get("block_raw") or ""),
+        "on_hit": local_move.get("on_hit"),
+        "hit_raw": str(local_move.get("on_hit_raw") or ""),
+        "on_ch": local_move.get("on_ch"),
+        "ch_raw": str(local_move.get("on_ch_raw") or ""),
+        "is_punishable": bool(local_move.get("is_punishable", False)),
+        "punish_window": local_move.get("punish_window"),
+        "punish_window_min": local_move.get("punish_window_min"),
+        "punish_window_max": local_move.get("punish_window_max"),
+        "punish_bucket": local_move.get("punish_bucket"),
+        "punish_note": str(local_move.get("punish_note") or ""),
+        "punish_stance": str(local_move.get("punish_stance") or "standing"),
+        "forces_defender_crouch": bool(local_move.get("forces_defender_crouch", False)),
+        "opp_recovers_crouching": bool(local_move.get("opp_recovers_crouching", False)),
+        "leo_punish": list(local_move.get("leo_punish") or []),
+        "is_homing": bool(local_move.get("is_homing", False)),
+        "is_power_crush": bool(local_move.get("is_power_crush", False)),
+        "is_heat_engager": "heat engager" in str(local_move.get("notes") or "").lower(),
+        "is_heat_burst": False,
+        "is_rage_art": "rage art" in str(local_move.get("notes") or "").lower()
+        or str(local_move.get("command") or "").upper().startswith("R."),
+        "tracks_cw": bool(local_move.get("tracks_cw", False)),
+        "tracks_ccw": bool(local_move.get("tracks_ccw", False)),
+        "notes": str(local_move.get("notes") or ""),
+        "video_source": "fallback",
+        "video_url": wavu_url,
+        "fallback_wavu_url": wavu_url,
+        "fallback_okizeme_char_url": oki_char_url,
+    }
+    row["visual_cues"] = extract_visual_cues(row)
+    return row
+
+
+def _merge_local_character_db(
+    opponent: str,
+    opponent_moves: list[dict[str, Any]],
+    *,
+    local_moves: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Enrich opponent_moves with pre-synced local DB punish metadata and ensure 100% punishable coverage."""
+    local_db = (
+        local_moves if local_moves is not None else load_local_character_moves(opponent)
+    )
+    if not local_db:
+        return list(opponent_moves)
+
+    char_names = resolve_character_names(opponent)
+    merged: list[dict[str, Any]] = [dict(m) for m in opponent_moves]
+
+    by_wavu_id: dict[str, dict[str, Any]] = {}
+    by_norm_cmd: dict[str, dict[str, Any]] = {}
+    for row in merged:
+        wid = str(row.get("wavu_id") or "").strip().lower()
+        if wid:
+            by_wavu_id[wid] = row
+        nc = normalize_prep_command(str(row.get("command") or ""))
+        if nc:
+            by_norm_cmd[nc] = row
+
+    for local_mv in local_db:
+        wid_key = str(local_mv.get("wavu_id") or "").strip().lower()
+        cmd_keys = [normalize_prep_command(str(local_mv.get("command") or ""))]
+        for alias in local_mv.get("aliases") or []:
+            cmd_keys.append(normalize_prep_command(str(alias)))
+
+        existing = by_wavu_id.get(wid_key) if wid_key else None
+        if existing is None:
+            for ck in cmd_keys:
+                if ck and ck in by_norm_cmd:
+                    existing = by_norm_cmd[ck]
+                    break
+
+        if existing is not None:
+            for field in (
+                "is_punishable",
+                "punish_window",
+                "punish_window_min",
+                "punish_window_max",
+                "punish_bucket",
+                "punish_note",
+                "punish_stance",
+                "forces_defender_crouch",
+                "opp_recovers_crouching",
+                "leo_punish",
+            ):
+                if field in local_mv:
+                    existing[field] = local_mv[field]
+            if local_mv.get("on_block") is not None:
+                existing["on_block"] = local_mv["on_block"]
+            if local_mv.get("block_raw"):
+                existing["block_raw"] = local_mv["block_raw"]
+        elif local_mv.get("is_punishable"):
+            # Guarantee 100% of punishable moves from local DB (e.g. data/jin_moves.json) are included
+            converted = _convert_local_move_to_prep_row(local_mv, char_names)
+            merged.append(converted)
+            if wid_key:
+                by_wavu_id[wid_key] = converted
+            nc = normalize_prep_command(converted["command"])
+            if nc:
+                by_norm_cmd[nc] = converted
+
+    return merged
+
+
+def group_punishable_moves_by_window(
+    moves: list[dict[str, Any]],
+    leo_moves: list[dict[str, Any]],
+) -> dict[str, list[dict[str, Any]]]:
+    """Group all punishable moves (-10F or worse) into 10F / 11~12F / 13F / 14F / 15F+ buckets."""
+    buckets: dict[str, list[dict[str, Any]]] = {k: [] for k in PUNISH_BUCKET_ORDER}
+    seen_keys: set[str] = set()
+
+    for move in moves:
+        if str(move.get("hit_level") or "").lower() == "throw":
+            continue
+        blk_raw = str(move.get("block_raw") or "").strip()
+        if not blk_raw and move.get("on_block") is not None:
+            blk_raw = f"{int(move['on_block']):+d}"
+        blk_info = parse_block_punish_info(blk_raw)
+
+        is_pun = bool(move.get("is_punishable")) or bool(blk_info["is_punishable"])
+        if not is_pun:
+            continue
+
+        window = move.get("punish_window")
+        if window is None:
+            window = blk_info["punish_window"]
+        if window is None or int(window) < 10:
+            continue
+        window_int = int(window)
+
+        bucket = move.get("punish_bucket") or classify_punish_bucket(window_int)
+        if bucket not in buckets:
+            continue
+
+        dedup_key = (
+            str(move.get("wavu_id") or "").strip().lower()
+            or normalize_prep_command(str(move.get("command") or ""))
+        )
+        if dedup_key and dedup_key in seen_keys:
+            continue
+        if dedup_key:
+            seen_keys.add(dedup_key)
+
+        punish_stance = str(
+            move.get("punish_stance")
+            or (
+                "crouching"
+                if (
+                    str(move.get("hit_level") or "").lower() == "low"
+                    or move.get("forces_defender_crouch")
+                    or blk_info["forces_defender_crouch"]
+                )
+                else "standing"
+            )
+        )
+        opp_crouch = bool(move.get("opp_recovers_crouching", False))
+        leo_punish = list(move.get("leo_punish") or [])
+        if not leo_punish:
+            leo_punish = compute_leo_punish_for_move(
+                window_int,
+                punish_stance,
+                leo_moves,
+                opp_recovers_crouching=opp_crouch,
+            )
+
+        punish_note = str(move.get("punish_note") or blk_info["punish_note"] or "")
+        entry = dict(move)
+        entry["is_punishable"] = True
+        entry["punish_window"] = window_int
+        entry["punish_bucket"] = bucket
+        entry["punish_stance"] = punish_stance
+        entry["punish_note"] = punish_note
+        entry["leo_punish"] = leo_punish
+        entry.setdefault("block_raw", blk_raw)
+        entry.setdefault("hit_levels_ko", str(move.get("hit_level") or "-"))
+        buckets[bucket].append(entry)
+
+    for bucket_name in PUNISH_BUCKET_ORDER:
+        buckets[bucket_name].sort(
+            key=lambda x: (
+                int(x.get("punish_window") or 99),
+                0 if x.get("punish_stance") == "standing" else 1,
+                str(x.get("command") or ""),
+            )
+        )
+
+    return buckets
+
+
 def build_matchup_prep(
     opponent: str,
     opponent_moves: list[dict[str, Any]],
@@ -1107,8 +1351,9 @@ def build_matchup_prep(
     *,
     limit: int = 8,
     meta: dict[str, Any] | None = None,
+    use_local_db: bool = True,
 ) -> dict[str, Any]:
-    """Classify opponent moves into 5 visual-cue categories and map Leo punishes."""
+    """Classify opponent moves into 5 visual-cue categories plus complete frame-bucket punish table."""
     limit_val = int(limit)
     cap: int | None = None if limit_val <= 0 else limit_val
     opp_names = resolve_character_names(opponent)
@@ -1118,6 +1363,12 @@ def build_matchup_prep(
         else opp_names["display"]
     )
     char_slug = opp_names["okizeme_slug"]
+
+    working_moves = (
+        _merge_local_character_db(display_name, opponent_moves)
+        if use_local_db
+        else list(opponent_moves)
+    )
 
     def _finalize_row(move: dict[str, Any], counter_action: str) -> dict[str, Any]:
         row = dict(move)
@@ -1146,7 +1397,7 @@ def build_matchup_prep(
     # 1) Power Crush (Armor — 하얀 갑옷 이펙트), excluding universal Heat Burst (2+3 / hb)
     pc_candidates = [
         m
-        for m in opponent_moves
+        for m in working_moves
         if m.get("is_power_crush") and not m.get("is_heat_burst")
     ]
     pc_rows: list[dict[str, Any]] = []
@@ -1198,7 +1449,7 @@ def build_matchup_prep(
         pc_rows.append(_finalize_row(m, advice))
 
     # 2) Heat Engager (히트 발동기 — 히트 돌진 이펙트)
-    he_candidates = [m for m in opponent_moves if m.get("is_heat_engager")]
+    he_candidates = [m for m in working_moves if m.get("is_heat_engager")]
     he_rows: list[dict[str, Any]] = []
     for m in sorted(
         he_candidates,
@@ -1229,7 +1480,7 @@ def build_matchup_prep(
     # 3) Lows (하단 — 앉아 막고 기상 딜캐, -11F 이하)
     low_candidates = [
         m
-        for m in opponent_moves
+        for m in working_moves
         if m.get("hit_level") == "low"
         and m.get("on_block") is not None
         and int(m["on_block"]) <= -11
@@ -1252,7 +1503,7 @@ def build_matchup_prep(
     # 4) Standing Punishable (-10F or worse non-low, non-throw, non-PC, non-RA moves)
     stand_candidates = [
         m
-        for m in opponent_moves
+        for m in working_moves
         if m.get("on_block") is not None
         and int(m["on_block"]) <= -10
         and m.get("hit_level") not in ("low", "throw", "special_low")
@@ -1291,7 +1542,7 @@ def build_matchup_prep(
     # 5) Plus on Block (+1 or higher non-throw, excluding universal Heat Burst 2+3)
     plus_candidates = [
         m
-        for m in opponent_moves
+        for m in working_moves
         if m.get("on_block") is not None
         and int(m["on_block"]) >= 1
         and m.get("hit_level") != "throw"
@@ -1332,21 +1583,24 @@ def build_matchup_prep(
             advice = f"소이득({block_raw}) — 가드 우선 · {ss_hint}"
         plus_rows.append(_finalize_row(m, advice))
 
+    # Complete untruncated punish breakdown by frame bracket (10F / 11~12F / 13F / 14F / 15F+)
+    punish_by_window = group_punishable_moves_by_window(working_moves, leo_moves)
+
     default_ss = get_default_sidestep_label(char_slug)
     stats = dict(meta) if meta else {
         "opponent": display_name,
         "wavu_movelist_url": "",
         "okizeme_character_url": f"{OKIZEME_BASE_URL}/database/{char_slug}",
-        "okizeme_available": any(m.get("video_source") == "okizeme" for m in opponent_moves),
+        "okizeme_available": any(m.get("video_source") == "okizeme" for m in working_moves),
         "okizeme_error": None,
         "default_sidestep": default_ss,
-        "total_moves": len(opponent_moves),
-        "matched_count": sum(1 for m in opponent_moves if m.get("video_source") == "okizeme"),
+        "total_moves": len(working_moves),
+        "matched_count": sum(1 for m in working_moves if m.get("video_source") == "okizeme"),
         "match_rate": round(
-            (sum(1 for m in opponent_moves if m.get("video_source") == "okizeme") / len(opponent_moves)) * 100.0,
+            (sum(1 for m in working_moves if m.get("video_source") == "okizeme") / len(working_moves)) * 100.0,
             1,
         )
-        if opponent_moves
+        if working_moves
         else 0.0,
     }
     stats.setdefault("default_sidestep", default_ss)
@@ -1362,6 +1616,7 @@ def build_matchup_prep(
             "standing_punishable": stand_rows,
             "plus_on_block": plus_rows,
         },
+        "punish_by_window": punish_by_window,
     }
 
 
@@ -1443,5 +1698,36 @@ def render_matchup_prep_markdown(prep: dict[str, Any]) -> str:
                 f"{su_str} | {blk_str} | {hit_str} | {cues_str} | {ss_str} | {m['counter_action']} | {_video_cell(m)} |"
             )
         lines.append("")
+
+    punish_by_window = prep.get("punish_by_window") or {}
+    total_pun = sum(len(punish_by_window.get(b, [])) for b in PUNISH_BUCKET_ORDER)
+    if total_pun > 0:
+        lines.append(
+            f"## 6. 프레임 구간별 전체 확정 딜캐 표 (총 {total_pun}종 — 10F / 11~12F / 13F / 14F / 15F+)"
+        )
+        lines.append("")
+        for bucket in PUNISH_BUCKET_ORDER:
+            b_rows = punish_by_window.get(bucket, [])
+            if not b_rows:
+                continue
+            lines.append(f"### {bucket} 구간 ({len(b_rows)}종)")
+            lines.append("")
+            lines.extend(
+                [
+                    "| 커맨드 | 기술명 | 가드 | 딜캐 자세 | 레오 확정 반격 | 비고 |",
+                    "|---|---|---:|---|---|---|",
+                ]
+            )
+            for m in b_rows:
+                blk_str = m.get("block_raw") or (
+                    f"{m['on_block']:+d}" if m.get("on_block") is not None else "-"
+                )
+                stance_ko = "앉아 가드(기상)" if m.get("punish_stance") == "crouching" else "선자세"
+                leo_str = ", ".join(f"`{p}`" for p in (m.get("leo_punish") or [])) or "-"
+                note_str = str(m.get("punish_note") or "-")
+                lines.append(
+                    f"| `{m['command']}` | {m.get('name') or '-'} | {blk_str} | {stance_ko} | {leo_str} | {note_str} |"
+                )
+            lines.append("")
 
     return "\n".join(lines).rstrip()
