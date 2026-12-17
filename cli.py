@@ -1388,6 +1388,92 @@ def main(argv: list[str] | None = None) -> int:
         help="Do not automatically open the browser on server start",
     )
 
+    from collector.offsets import DEFAULT_OFFSETS_PATH
+
+    probe_parser = subparsers.add_parser(
+        "probe",
+        help="Attach read-only to Tekken 8 (Polaris-Win64-Shipping.exe) and print live move_id transitions",
+    )
+    probe_parser.add_argument(
+        "--offsets",
+        default=str(DEFAULT_OFFSETS_PATH),
+        help=f"Path to memory_offsets.ini (default: {DEFAULT_OFFSETS_PATH})",
+    )
+    probe_parser.add_argument(
+        "--sync-offsets",
+        action="store_true",
+        help="Download latest config/memory_address.ini from T8-FrameOfDestruction before probing",
+    )
+    probe_parser.add_argument(
+        "--db",
+        default=DEFAULT_DB_PATH,
+        help=f"SQLite DB path for custom_move_mappings lookup (default: {DEFAULT_DB_PATH})",
+    )
+    probe_parser.add_argument(
+        "--interval",
+        type=float,
+        default=0.016,
+        help="Polling interval in seconds (default: 0.016 ~= 60Hz)",
+    )
+    probe_parser.add_argument(
+        "--max-seconds",
+        type=float,
+        default=None,
+        help="Optional auto-stop duration in seconds",
+    )
+    probe_parser.add_argument(
+        "--moves-path",
+        default=str(DEFAULT_MOVES_PATH),
+        help="Path to leo_moves.json",
+    )
+
+    record_parser = subparsers.add_parser(
+        "record",
+        help="Record ~60Hz read-only raw_frames from Tekken 8 into SQLite and print move usage summary",
+    )
+    record_parser.add_argument(
+        "--db",
+        default=DEFAULT_DB_PATH,
+        help=f"SQLite database path (default: {DEFAULT_DB_PATH})",
+    )
+    record_parser.add_argument(
+        "--p2-char",
+        default=None,
+        help="Opponent character name (auto-detected from memory if omitted)",
+    )
+    record_parser.add_argument(
+        "--match-id",
+        default=None,
+        help="Optional match_id (auto-generated UTC timestamp ID if omitted)",
+    )
+    record_parser.add_argument(
+        "--offsets",
+        default=str(DEFAULT_OFFSETS_PATH),
+        help=f"Path to memory_offsets.ini (default: {DEFAULT_OFFSETS_PATH})",
+    )
+    record_parser.add_argument(
+        "--sync-offsets",
+        action="store_true",
+        help="Download latest config/memory_address.ini from T8-FrameOfDestruction before recording",
+    )
+    record_parser.add_argument(
+        "--max-seconds",
+        type=float,
+        default=None,
+        help="Optional maximum recording duration in seconds",
+    )
+    record_parser.add_argument(
+        "--interval",
+        type=float,
+        default=0.016,
+        help="Polling interval in seconds (default: 0.016 ~= 60Hz)",
+    )
+    record_parser.add_argument(
+        "--moves-path",
+        default=str(DEFAULT_MOVES_PATH),
+        help="Path to leo_moves.json",
+    )
+
     args = parser.parse_args(argv)
     if args.command == "cheatsheet":
         print(
@@ -1441,6 +1527,124 @@ def main(argv: list[str] | None = None) -> int:
             fight_id=args.fight_id,
             moves_path=args.moves_path,
             no_open=args.no_open,
+        )
+    elif args.command == "probe":
+        return run_probe(
+            offsets_path=args.offsets,
+            sync_offsets=args.sync_offsets,
+            db_path=args.db,
+            interval=args.interval,
+            max_seconds=args.max_seconds,
+            moves_path=args.moves_path,
+        )
+    elif args.command == "record":
+        return run_record(
+            db_path=args.db,
+            p2_char=args.p2_char,
+            match_id=args.match_id,
+            offsets_path=args.offsets,
+            sync_offsets=args.sync_offsets,
+            max_seconds=args.max_seconds,
+            interval=args.interval,
+            moves_path=args.moves_path,
+        )
+    return 0
+
+
+def run_probe(
+    *,
+    offsets_path: str | Path,
+    sync_offsets: bool = False,
+    db_path: str | Path = DEFAULT_DB_PATH,
+    interval: float = 0.016,
+    max_seconds: float | None = None,
+    moves_path: str | Path = DEFAULT_MOVES_PATH,
+) -> int:
+    """Attach read-only to Tekken 8 and stream move_id transitions until Ctrl+C."""
+    from collector.memory_reader import Tekken8MemoryReader
+    from collector.offsets import load_memory_offsets, sync_offsets_from_github
+    from collector.recorder import run_probe_loop
+    from db.database import get_custom_move_mappings
+
+    if sync_offsets:
+        offsets = sync_offsets_from_github(offsets_path)
+        print(f"오프셋 동기화 완료: {offsets_path} (패치 힌트: {offsets.patch_hint})")
+    else:
+        offsets = load_memory_offsets(offsets_path)
+
+    leo_moves = load_moves(moves_path)
+    custom_mappings: dict[int, dict[str, Any]] = {}
+    if str(db_path) != ":memory:" and Path(db_path).exists():
+        with closing(init_db(db_path)) as conn:
+            custom_mappings = get_custom_move_mappings(conn)
+
+    reader = Tekken8MemoryReader(offsets)
+    print(
+        f"[probe] '{offsets.process_name}' 읽기 전용 연결 시도 중... "
+        f"(오프셋: {offsets_path}, 패치: {offsets.patch_hint}, 주기: {interval:.3f}s)"
+    )
+    with reader:
+        print(
+            f"[probe] 연결 성공! 모듈 베이스=0x{reader.backend.get_module_base():X}. "
+            "기술을 입력하면 실시간 출력됩니다 (종료: Ctrl+C)."
+        )
+        run_probe_loop(
+            reader,
+            leo_moves=leo_moves,
+            custom_mappings=custom_mappings,
+            interval=interval,
+            max_seconds=max_seconds,
+        )
+    return 0
+
+
+def run_record(
+    *,
+    db_path: str | Path = DEFAULT_DB_PATH,
+    p2_char: str | None = None,
+    match_id: str | None = None,
+    offsets_path: str | Path | None = None,
+    sync_offsets: bool = False,
+    max_seconds: float | None = None,
+    interval: float = 0.016,
+    moves_path: str | Path = DEFAULT_MOVES_PATH,
+) -> int:
+    """Record ~60Hz read-only raw_frames from Tekken 8 into SQLite and print usage summary."""
+    from collector.memory_reader import Tekken8MemoryReader
+    from collector.offsets import (
+        DEFAULT_OFFSETS_PATH,
+        load_memory_offsets,
+        sync_offsets_from_github,
+    )
+    from collector.recorder import run_record_loop
+
+    target_offsets = offsets_path or DEFAULT_OFFSETS_PATH
+    if sync_offsets:
+        offsets = sync_offsets_from_github(target_offsets)
+        print(f"오프셋 동기화 완료: {target_offsets} (패치 힌트: {offsets.patch_hint})")
+    else:
+        offsets = load_memory_offsets(target_offsets)
+
+    leo_moves = load_moves(moves_path)
+    reader = Tekken8MemoryReader(offsets)
+    print(
+        f"[record] '{offsets.process_name}' 읽기 전용 녹화 시작 "
+        f"(DB: {db_path}, 오프셋: {target_offsets}, 종료: Ctrl+C)"
+    )
+    with reader:
+        print(
+            f"[record] 연결 성공! 모듈 베이스=0x{reader.backend.get_module_base():X}. "
+            "리플레이 또는 연습 모드를 재생하세요..."
+        )
+        run_record_loop(
+            reader,
+            db_path=db_path,
+            leo_moves=leo_moves,
+            p2_char=p2_char,
+            match_id=match_id,
+            version_tag=offsets.patch_hint,
+            interval=interval,
+            max_seconds=max_seconds,
         )
     return 0
 

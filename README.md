@@ -98,6 +98,12 @@ python3 cli.py ui --db /tmp/tekken8.db --fight-id 3NJA-AGe2-fn68
 # 브라우저 자동 열기 없이 지정 포트로 실행
 python3 cli.py ui --host 127.0.0.1 --port 8765 --db data/tekken8.db --no-open
 
+# [Windows PC 전용] 읽기 전용 메모리 실시간 프로브 (기술 move_id 변경 시 즉시 출력 & 종료 시 요약)
+py cli.py probe --offsets data/memory_offsets.ini --db data/tekken8.db
+
+# [Windows PC 전용] ~60Hz 읽기 전용 리플레이/연습 모드 녹화 -> SQLite 적재 및 사용 빈도 요약
+py cli.py record --db data/tekken8.db --p2-char Heihachi --offsets data/memory_offsets.ini
+
 # 레오 실전 전술 치트시트 출력 (실전 난이도 3 이하 필터링, 선자세/앉아 딜캐 분리)
 python3 cli.py cheatsheet
 
