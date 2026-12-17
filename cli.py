@@ -1426,6 +1426,38 @@ def main(argv: list[str] | None = None) -> int:
         default=str(DEFAULT_MOVES_PATH),
         help="Path to leo_moves.json",
     )
+    probe_parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="Print a 1-time pointer-chain dereference trace and exact failure step before probing",
+    )
+
+    find_offsets_parser = subparsers.add_parser(
+        "find-offsets",
+        help="Scan Tekken 8 (Polaris-Win64-Shipping.exe) read-only in Practice Mode to locate updated patch offsets",
+    )
+    find_offsets_parser.add_argument(
+        "--offsets",
+        default=str(DEFAULT_OFFSETS_PATH),
+        help=f"Path to memory_offsets.ini (default: {DEFAULT_OFFSETS_PATH})",
+    )
+    find_offsets_parser.add_argument(
+        "--write",
+        action="store_true",
+        help="Backup existing INI to .bak and write discovered RVA + PE timestamp/image_size into memory_offsets.ini",
+    )
+    find_offsets_parser.add_argument(
+        "--radius-mb",
+        type=int,
+        default=16,
+        help="Search radius around previous RVA in MB before falling back to full PE data sections (default: 16)",
+    )
+    find_offsets_parser.add_argument(
+        "--wait-ms",
+        type=int,
+        default=80,
+        help="Delay in milliseconds between 1st and 2nd frame_count verification reads (default: 80)",
+    )
 
     record_parser = subparsers.add_parser(
         "record",
@@ -1536,6 +1568,14 @@ def main(argv: list[str] | None = None) -> int:
             interval=args.interval,
             max_seconds=args.max_seconds,
             moves_path=args.moves_path,
+            debug=args.debug,
+        )
+    elif args.command == "find-offsets":
+        return run_find_offsets(
+            offsets_path=args.offsets,
+            write=args.write,
+            radius_mb=args.radius_mb,
+            wait_ms=args.wait_ms,
         )
     elif args.command == "record":
         return run_record(
@@ -1559,11 +1599,12 @@ def run_probe(
     interval: float = 0.016,
     max_seconds: float | None = None,
     moves_path: str | Path = DEFAULT_MOVES_PATH,
+    debug: bool = False,
 ) -> int:
     """Attach read-only to Tekken 8 and stream move_id transitions until Ctrl+C."""
     from collector.memory_reader import Tekken8MemoryReader
     from collector.offsets import load_memory_offsets, sync_offsets_from_github
-    from collector.recorder import run_probe_loop
+    from collector.recorder import format_pointer_chain_diagnostics, run_probe_loop
     from db.database import get_custom_move_mappings
 
     if sync_offsets:
@@ -1588,12 +1629,143 @@ def run_probe(
             f"[probe] 연결 성공! 모듈 베이스=0x{reader.backend.get_module_base():X}. "
             "기술을 입력하면 실시간 출력됩니다 (종료: Ctrl+C)."
         )
+        pe_meta, pe_warning = reader.check_binary_version()
+        if pe_warning:
+            print(pe_warning)
+        if debug:
+            if pe_meta is not None:
+                print(
+                    f"[debug] 실행 중 PE 헤더: timestamp=0x{pe_meta.timestamp:x}, "
+                    f"image_size=0x{pe_meta.image_size:x}, sections={len(pe_meta.sections)}"
+                )
+            else:
+                print("[debug] 실행 중 PE 헤더를 읽지 못했습니다.")
+            print(
+                format_pointer_chain_diagnostics(
+                    "player_data_pointer_offset",
+                    reader.diagnose_pointer_chain(),
+                )
+            )
+            if offsets.opponent_side_chain:
+                opp_ptr_chain = (
+                    offsets.opponent_side_chain[:-1]
+                    if len(offsets.opponent_side_chain) > 1
+                    else offsets.opponent_side_chain
+                )
+                print(
+                    format_pointer_chain_diagnostics(
+                        "opponent_side",
+                        reader.diagnose_pointer_chain(opp_ptr_chain),
+                    )
+                )
         run_probe_loop(
             reader,
             leo_moves=leo_moves,
             custom_mappings=custom_mappings,
             interval=interval,
             max_seconds=max_seconds,
+        )
+    return 0
+
+
+def run_find_offsets(
+    *,
+    offsets_path: str | Path,
+    write: bool = False,
+    radius_mb: int = 16,
+    wait_ms: int = 80,
+    backend: Any = None,
+) -> int:
+    """Scan Tekken 8 process read-only to locate updated patch offsets and optionally update INI."""
+    from collector.memory_reader import (
+        CHARACTER_ID_MAP,
+        WindowsProcessMemoryBackend,
+        check_pe_version_mismatch,
+    )
+    from collector.offset_finder import find_offsets
+    from collector.offsets import load_memory_offsets, update_memory_offsets_file
+
+    offsets = load_memory_offsets(offsets_path)
+    mem_backend = (
+        backend
+        if backend is not None
+        else WindowsProcessMemoryBackend(offsets.process_name)
+    )
+    print(
+        f"[find-offsets] '{offsets.process_name}' 읽기 전용 오프셋 탐색 시작 "
+        f"(기준 INI: {offsets_path}, 패치: {offsets.patch_hint}, 탐색 반경: ±{radius_mb}MB)"
+    )
+
+    with mem_backend:
+        pe_meta = mem_backend.read_pe_metadata()
+        warn = check_pe_version_mismatch(offsets, pe_meta)
+        if warn:
+            print(warn)
+
+        result = find_offsets(
+            mem_backend,
+            offsets,
+            radius_mb=radius_mb,
+            verify_wait_sec=max(0.0, wait_ms / 1000.0),
+        )
+
+    for line in result.logs:
+        print(line)
+
+    if not result.found or result.player_data_rva is None:
+        print(
+            f"[find-offsets] 탐색 실패 (스캔량: {result.bytes_scanned / (1024 * 1024):.2f}MB, "
+            f"검증 후보: {result.candidates_checked}건)"
+        )
+        return 1
+
+    chain_str = " ".join(f"0x{x:x}" for x in result.player_data_chain)
+    p1_name = (
+        CHARACTER_ID_MAP.get(result.p1_char_id, f"ID:{result.p1_char_id}")
+        if result.p1_char_id is not None
+        else "Unknown"
+    )
+    p2_name = (
+        CHARACTER_ID_MAP.get(result.p2_char_id, f"ID:{result.p2_char_id}")
+        if result.p2_char_id is not None
+        else "Unknown"
+    )
+    print("")
+    print("=== 새 오프셋 탐색 결과 ===")
+    print(f"- 탐색 방식               : {result.method}")
+    print(f"- player_data_pointer_offset : {chain_str}")
+    if result.opponent_side_chain:
+        opp_str = " ".join(f"0x{x:x}" for x in result.opponent_side_chain)
+        print(f"- opponent_side           : {opp_str}")
+    print(
+        f"- 링버퍼 프레임 검증      : {result.verified_frame_1} -> {result.verified_frame_2} (증가 확인)"
+    )
+    print(
+        f"- 캐릭터 ID 검증          : P1={p1_name}({result.p1_char_id}), "
+        f"P2={p2_name}({result.p2_char_id})"
+    )
+    print(
+        f"- 스캔 통계               : {result.bytes_scanned / (1024 * 1024):.2f}MB 스캔 / "
+        f"후보 {result.candidates_checked}건 검증"
+    )
+
+    if write:
+        backup_path, updated = update_memory_offsets_file(
+            offsets_path,
+            new_player_rva=result.player_data_rva,
+            new_opponent_side_rva=result.opponent_side_rva,
+            pe_timestamp=result.pe_metadata.timestamp if result.pe_metadata else None,
+            image_size=result.pe_metadata.image_size if result.pe_metadata else None,
+            create_backup=True,
+        )
+        print(f"- 백업 파일 생성          : {backup_path}")
+        print(
+            f"- INI 갱신 완료           : {offsets_path} "
+            f"(timestamp=0x{updated.pe_timestamp or 0:x}, image_size=0x{updated.image_size or 0:x})"
+        )
+    else:
+        print(
+            "  -> 위 결과를 파일에 반영하려면 '--write' 옵션을 붙여 다시 실행하세요."
         )
     return 0
 
@@ -1636,6 +1808,9 @@ def run_record(
             f"[record] 연결 성공! 모듈 베이스=0x{reader.backend.get_module_base():X}. "
             "리플레이 또는 연습 모드를 재생하세요..."
         )
+        _pe_meta, pe_warning = reader.check_binary_version()
+        if pe_warning:
+            print(pe_warning)
         run_record_loop(
             reader,
             db_path=db_path,

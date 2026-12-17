@@ -101,6 +101,40 @@ def format_probe_line(
     return " | ".join(parts)
 
 
+def format_pointer_chain_diagnostics(
+    label: str, steps: list[dict[str, Any]]
+) -> str:
+    """Format a 1-time pointer-chain dereference trace for `cli.py probe --debug`."""
+    lines = [f"[debug] 포인터 체인 진단 ({label}):"]
+    if not steps:
+        lines.append("  - 진단 단계 없음")
+        return "\n".join(lines)
+
+    for st in steps:
+        idx = int(st.get("step", 0))
+        base = int(st.get("base_addr", 0))
+        off = int(st.get("offset", 0))
+        read_addr = int(st.get("read_addr", 0))
+        val = st.get("value")
+        ok = bool(st.get("ok"))
+        err = st.get("error")
+        val_str = f"0x{int(val):X}" if val is not None else "READ_FAIL"
+        status = "OK" if ok else f"FAIL ({err})"
+        lines.append(
+            f"  step {idx}: *(0x{base:X} + 0x{off:X} = 0x{read_addr:X}) -> {val_str} [{status}]"
+        )
+
+    last = steps[-1]
+    if last.get("ok"):
+        lines.append(f"  => 최종 해석 주소: 0x{int(last['value']):X}")
+    else:
+        lines.append(
+            f"  => step {last.get('step')}에서 중단됨 (원인: {last.get('error')}). "
+            "연습 모드/대전 화면 진입 여부 또는 오프셋 변경('py cli.py find-offsets --write')을 확인하세요."
+        )
+    return "\n".join(lines)
+
+
 def format_probe_summary(
     move_counts: dict[int, int],
     leo_moves_map: dict[int, dict[str, Any]],

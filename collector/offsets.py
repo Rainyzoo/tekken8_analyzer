@@ -148,7 +148,7 @@ def parse_memory_offsets_text(
 
     pe_timestamp: int | None = None
     image_size: int | None = None
-    for candidate_sec in ("MemoryAddressOffsets", "VoiceLounge", "VoiceCustomLobby"):
+    for candidate_sec in ("Metadata", "MemoryAddressOffsets", "VoiceLounge", "VoiceCustomLobby"):
         sec_map = sections.get(candidate_sec, {})
         if pe_timestamp is None and sec_map.get("pe_timestamp"):
             pe_timestamp = sec_map["pe_timestamp"][0]
@@ -207,3 +207,111 @@ def sync_offsets_from_github(
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(raw_text, encoding="utf-8")
     return parsed
+
+
+def update_memory_offsets_file(
+    ini_path: str | Path = DEFAULT_OFFSETS_PATH,
+    *,
+    new_player_rva: int | None = None,
+    new_opponent_side_rva: int | None = None,
+    pe_timestamp: int | None = None,
+    image_size: int | None = None,
+    create_backup: bool = True,
+) -> tuple[Path | None, MemoryOffsets]:
+    """Update player_data_pointer_offset / [Metadata] in an INI file with optional .bak backup."""
+    target = Path(ini_path)
+    if not target.is_file():
+        raise FileNotFoundError(f"Memory offsets INI file not found: {target}")
+
+    original_text = target.read_text(encoding="utf-8")
+    lines = original_text.splitlines()
+    new_lines: list[str] = []
+
+    current_section: str | None = None
+    has_metadata_section = False
+    meta_ts_written = False
+    meta_size_written = False
+
+    for raw_line in lines:
+        stripped = raw_line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            if current_section == "Metadata":
+                if pe_timestamp is not None and not meta_ts_written:
+                    new_lines.append(f"pe_timestamp = 0x{pe_timestamp:x}")
+                    meta_ts_written = True
+                if image_size is not None and not meta_size_written:
+                    new_lines.append(f"image_size = 0x{image_size:x}")
+                    meta_size_written = True
+            current_section = stripped[1:-1].strip()
+            if current_section == "Metadata":
+                has_metadata_section = True
+            new_lines.append(raw_line)
+            continue
+
+        if "=" in stripped and not stripped.startswith((";", "#")):
+            key, val = raw_line.split("=", 1)
+            clean_key = key.strip()
+
+            if (
+                current_section == "MemoryAddressOffsets"
+                and clean_key == "player_data_pointer_offset"
+                and new_player_rva is not None
+            ):
+                tokens = _parse_offset_list(val)
+                tail = " ".join(f"0x{tok:x}" for tok in tokens[1:])
+                updated = (
+                    f"player_data_pointer_offset = 0x{new_player_rva:x} {tail}".strip()
+                )
+                new_lines.append(updated)
+                continue
+
+            if (
+                current_section == "NonPlayerDataAddresses"
+                and clean_key == "opponent_side"
+                and new_opponent_side_rva is not None
+            ):
+                tokens = _parse_offset_list(val)
+                tail = " ".join(f"0x{tok:x}" for tok in tokens[1:])
+                updated = f"opponent_side = 0x{new_opponent_side_rva:x} {tail}".strip()
+                new_lines.append(updated)
+                continue
+
+            if current_section == "Metadata" and clean_key == "pe_timestamp" and pe_timestamp is not None:
+                new_lines.append(f"pe_timestamp = 0x{pe_timestamp:x}")
+                meta_ts_written = True
+                continue
+
+            if current_section == "Metadata" and clean_key == "image_size" and image_size is not None:
+                new_lines.append(f"image_size = 0x{image_size:x}")
+                meta_size_written = True
+                continue
+
+        new_lines.append(raw_line)
+
+    if current_section == "Metadata":
+        if pe_timestamp is not None and not meta_ts_written:
+            new_lines.append(f"pe_timestamp = 0x{pe_timestamp:x}")
+            meta_ts_written = True
+        if image_size is not None and not meta_size_written:
+            new_lines.append(f"image_size = 0x{image_size:x}")
+            meta_size_written = True
+
+    if not has_metadata_section and (pe_timestamp is not None or image_size is not None):
+        meta_block = ["[Metadata]"]
+        if pe_timestamp is not None:
+            meta_block.append(f"pe_timestamp = 0x{pe_timestamp:x}")
+        if image_size is not None:
+            meta_block.append(f"image_size = 0x{image_size:x}")
+        meta_block.append("")
+        new_lines = meta_block + new_lines
+
+    updated_text = "\n".join(new_lines) + "\n"
+    parsed = parse_memory_offsets_text(updated_text, source_path=str(target))
+
+    backup_path: Path | None = None
+    if create_backup:
+        backup_path = target.with_name(target.name + ".bak")
+        backup_path.write_text(original_text, encoding="utf-8")
+
+    target.write_text(updated_text, encoding="utf-8")
+    return backup_path, parsed

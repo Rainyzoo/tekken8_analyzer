@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 import ctypes
+from dataclasses import dataclass
 import math
 import struct
 import sys
@@ -99,6 +100,179 @@ _INPUT_UP_CODES = frozenset({0x100, 0x80, 0x200})   # u, ub, uf
 _INPUT_DOWN_CODES = frozenset({4, 8, 2})            # d, df, db
 
 
+IMAGE_SCN_MEM_EXECUTE = 0x20000000
+IMAGE_SCN_MEM_READ = 0x40000000
+IMAGE_SCN_MEM_WRITE = 0x80000000
+
+
+@dataclass(frozen=True)
+class PESection:
+    """Parsed PE section header entry (e.g. .text, .data, .bss)."""
+
+    name: str
+    virtual_address: int
+    virtual_size: int
+    raw_size: int
+    characteristics: int
+
+    @property
+    def size(self) -> int:
+        return max(self.virtual_size, self.raw_size)
+
+    @property
+    def is_executable(self) -> bool:
+        return bool(self.characteristics & IMAGE_SCN_MEM_EXECUTE)
+
+    @property
+    def is_readable(self) -> bool:
+        return bool(self.characteristics & IMAGE_SCN_MEM_READ)
+
+    @property
+    def is_writable(self) -> bool:
+        return bool(self.characteristics & IMAGE_SCN_MEM_WRITE)
+
+
+@dataclass(frozen=True)
+class PEMetadata:
+    """Read-only PE header metadata extracted from the target executable."""
+
+    timestamp: int
+    image_size: int
+    sections: tuple[PESection, ...] = ()
+    machine: int = 0
+
+
+def parse_pe_headers(header_bytes: bytes) -> PEMetadata | None:
+    """Parse DOS/NT/Optional/Section headers from a PE module header byte slice."""
+    if len(header_bytes) < 0x40:
+        return None
+    if header_bytes[:2] != b"MZ":
+        return None
+
+    e_lfanew = struct.unpack_from("<I", header_bytes, 0x3C)[0]
+    if e_lfanew < 0x40 or e_lfanew + 24 > len(header_bytes):
+        return None
+    if header_bytes[e_lfanew : e_lfanew + 4] != b"PE\x00\x00":
+        return None
+
+    # COFF FileHeader (20 bytes starting at e_lfanew + 4)
+    machine, num_sections, timestamp, _ptr_sym, _num_sym, opt_size, _chars = (
+        struct.unpack_from("<HHIIIHH", header_bytes, e_lfanew + 4)
+    )
+
+    opt_offset = e_lfanew + 24
+    if opt_size < 60 or opt_offset + opt_size > len(header_bytes):
+        return None
+
+    opt_magic = struct.unpack_from("<H", header_bytes, opt_offset)[0]
+    if opt_magic not in (0x10B, 0x20B):  # PE32 or PE32+
+        return None
+
+    # SizeOfImage is at +56 (0x38) from start of OptionalHeader for both PE32 and PE32+
+    image_size = struct.unpack_from("<I", header_bytes, opt_offset + 56)[0]
+
+    sections: list[PESection] = []
+    sec_table_offset = opt_offset + opt_size
+    for idx in range(num_sections):
+        sec_off = sec_table_offset + idx * 40
+        if sec_off + 40 > len(header_bytes):
+            break
+        raw_name = header_bytes[sec_off : sec_off + 8]
+        sec_name = raw_name.split(b"\x00", 1)[0].decode("ascii", errors="replace")
+        virtual_size, virtual_addr, raw_size = struct.unpack_from(
+            "<III", header_bytes, sec_off + 8
+        )
+        characteristics = struct.unpack_from("<I", header_bytes, sec_off + 36)[0]
+        sections.append(
+            PESection(
+                name=sec_name,
+                virtual_address=virtual_addr,
+                virtual_size=virtual_size,
+                raw_size=raw_size,
+                characteristics=characteristics,
+            )
+        )
+
+    return PEMetadata(
+        timestamp=int(timestamp),
+        image_size=int(image_size),
+        sections=tuple(sections),
+        machine=int(machine),
+    )
+
+
+def build_synthetic_pe_header(
+    *,
+    timestamp: int,
+    image_size: int,
+    sections: list[tuple[str, int, int, int]] | None = None,
+) -> bytes:
+    """Build a valid minimal PE32+ header buffer (for unit tests and mock backends)."""
+    e_lfanew = 0x80
+    opt_size = 0xF0  # standard PE32+ OptionalHeader size
+    sec_list = sections if sections is not None else [
+        (".text", 0x1000, 0x2000, IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE),
+        (".data", 0x9500000, 0x200000, IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE),
+    ]
+    total_size = max(0x1000, e_lfanew + 24 + opt_size + len(sec_list) * 40)
+    buf = bytearray(total_size)
+    buf[0:2] = b"MZ"
+    struct.pack_into("<I", buf, 0x3C, e_lfanew)
+    buf[e_lfanew : e_lfanew + 4] = b"PE\x00\x00"
+    # COFF FileHeader: machine=AMD64(0x8664)
+    struct.pack_into(
+        "<HHIIIHH",
+        buf,
+        e_lfanew + 4,
+        0x8664,
+        len(sec_list),
+        int(timestamp) & 0xFFFFFFFF,
+        0,
+        0,
+        opt_size,
+        0x0022,
+    )
+    opt_off = e_lfanew + 24
+    struct.pack_into("<H", buf, opt_off, 0x20B)  # PE32+
+    struct.pack_into("<I", buf, opt_off + 56, int(image_size) & 0xFFFFFFFF)
+
+    sec_table_off = opt_off + opt_size
+    for idx, (name, vaddr, vsize, chars) in enumerate(sec_list):
+        off = sec_table_off + idx * 40
+        name_bytes = name.encode("ascii", errors="ignore")[:8].ljust(8, b"\x00")
+        buf[off : off + 8] = name_bytes
+        struct.pack_into("<III", buf, off + 8, int(vsize), int(vaddr), int(vsize))
+        struct.pack_into("<I", buf, off + 36, int(chars) & 0xFFFFFFFF)
+    return bytes(buf)
+
+
+def check_pe_version_mismatch(
+    offsets: MemoryOffsets, pe_meta: PEMetadata | None
+) -> str | None:
+    """Compare live PE TimeDateStamp/SizeOfImage against INI metadata and return warning if mismatched."""
+    if pe_meta is None:
+        return None
+    ini_ts = offsets.pe_timestamp
+    ini_size = offsets.image_size
+    if ini_ts is None and ini_size is None:
+        return None
+
+    ts_mismatch = ini_ts is not None and pe_meta.timestamp != ini_ts
+    size_mismatch = ini_size is not None and pe_meta.image_size != ini_size
+    if not (ts_mismatch or size_mismatch):
+        return None
+
+    ini_ts_str = f"0x{ini_ts:x}" if ini_ts is not None else "unknown"
+    ini_size_str = f"0x{ini_size:x}" if ini_size is not None else "unknown"
+    return (
+        f"[경고] 실행 중인 게임 바이너리(timestamp=0x{pe_meta.timestamp:x}, "
+        f"image_size=0x{pe_meta.image_size:x})가 memory_offsets.ini"
+        f"(패치 {offsets.patch_hint}, timestamp={ini_ts_str}, image_size={ini_size_str})와 다릅니다. "
+        "게임 패치로 오프셋이 변경되었을 수 있습니다. "
+        "'py cli.py find-offsets --write' 또는 '--sync-offsets'를 실행하세요."
+    )
+
+
 class MemoryBackend(ABC):
     """Cross-platform abstract read-only process memory backend."""
 
@@ -121,6 +295,56 @@ class MemoryBackend(ABC):
     @abstractmethod
     def read_bytes(self, address: int, size: int) -> bytes | None:
         """Read `size` bytes starting at `address`, returning None on failure."""
+
+    def read_pe_metadata(self) -> PEMetadata | None:
+        """Read DOS/NT/Section headers from the attached module base in read-only mode."""
+        if not self.is_attached():
+            return None
+        base = self.get_module_base()
+        if base <= 0:
+            return None
+        header = self.read_bytes(base, 0x1000)
+        if header is None:
+            return None
+        parsed = parse_pe_headers(header)
+        if parsed is not None:
+            return parsed
+        # Retry with a larger header slice if e_lfanew + optional/section headers exceed 4KB
+        larger = self.read_bytes(base, 0x4000)
+        return parse_pe_headers(larger) if larger is not None else None
+
+    def iter_readable_chunks(
+        self,
+        start_addr: int,
+        size: int,
+        chunk_size: int = 1024 * 1024,
+        page_size: int = 4096,
+    ) -> list[tuple[int, bytes]]:
+        """Read [start_addr, start_addr + size) in chunk_size blocks with page_size fallback on partial faults."""
+        if not self.is_attached() or start_addr <= 0 or size <= 0:
+            return []
+        end_addr = int(start_addr) + int(size)
+        cursor = int(start_addr)
+        step = max(int(chunk_size), int(page_size))
+        results: list[tuple[int, bytes]] = []
+
+        while cursor < end_addr:
+            length = min(step, end_addr - cursor)
+            data = self.read_bytes(cursor, length)
+            if data is not None:
+                results.append((cursor, data))
+            elif length > page_size:
+                page_cursor = cursor
+                block_end = cursor + length
+                while page_cursor < block_end:
+                    p_len = min(page_size, block_end - page_cursor)
+                    p_data = self.read_bytes(page_cursor, p_len)
+                    if p_data is not None:
+                        results.append((page_cursor, p_data))
+                    page_cursor += p_len
+            cursor += length
+
+        return results
 
     def read_u64(self, address: int) -> int | None:
         raw = self.read_bytes(address, 8)
@@ -165,6 +389,21 @@ class MockMemoryBackend(MemoryBackend):
         self._module_base = int(module_base)
         self._attached = False
         self._regions: dict[int, bytearray] = {}
+
+    def write_pe_header(
+        self,
+        *,
+        timestamp: int,
+        image_size: int,
+        sections: list[tuple[str, int, int, int]] | None = None,
+    ) -> None:
+        """Write a synthetic PE32+ header at module_base for PE mismatch/section scan tests."""
+        raw_pe = build_synthetic_pe_header(
+            timestamp=timestamp,
+            image_size=image_size,
+            sections=sections,
+        )
+        self.write_region(self._module_base, raw_pe)
 
     def write_region(self, address: int, data: bytes | bytearray) -> None:
         """Register or overwrite a synthetic byte buffer at `address` (test helper only)."""
@@ -218,6 +457,35 @@ class MockMemoryBackend(MemoryBackend):
                 off = addr - base
                 return bytes(buf[off : off + length])
         return None
+
+    def iter_readable_chunks(
+        self,
+        start_addr: int,
+        size: int,
+        chunk_size: int = 1024 * 1024,
+        page_size: int = 4096,
+    ) -> list[tuple[int, bytes]]:
+        """Intersect [start_addr, start_addr + size) with registered synthetic memory regions."""
+        if not self._attached or start_addr <= 0 or size <= 0:
+            return []
+        req_start = int(start_addr)
+        req_end = req_start + int(size)
+        step = max(1, int(chunk_size))
+        results: list[tuple[int, bytes]] = []
+        for base in sorted(self._regions):
+            buf = self._regions[base]
+            reg_end = base + len(buf)
+            ov_start = max(req_start, base)
+            ov_end = min(req_end, reg_end)
+            if ov_start >= ov_end:
+                continue
+            cursor = ov_start
+            while cursor < ov_end:
+                seg_end = min(cursor + step, ov_end)
+                off = cursor - base
+                results.append((cursor, bytes(buf[off : off + (seg_end - cursor)])))
+                cursor = seg_end
+        return results
 
 
 class _PROCESSENTRY32W(ctypes.Structure):
@@ -596,6 +864,138 @@ class Tekken8MemoryReader:
                 return None
             addr = next_addr
         return addr
+
+    def check_binary_version(self) -> tuple[PEMetadata | None, str | None]:
+        """Read live PE metadata from the attached executable and check for INI version mismatch."""
+        pe_meta = self.backend.read_pe_metadata()
+        warning = check_pe_version_mismatch(self.offsets, pe_meta)
+        return pe_meta, warning
+
+    def diagnose_pointer_chain(
+        self, chain: tuple[int, ...] | list[int] | None = None
+    ) -> list[dict[str, Any]]:
+        """Trace each hop of a pointer chain, recording addresses, read values, and exact failure step."""
+        target_chain = (
+            tuple(chain) if chain is not None else tuple(self.offsets.player_data_pointer_chain)
+        )
+        steps: list[dict[str, Any]] = []
+        if not target_chain:
+            steps.append(
+                {
+                    "step": 0,
+                    "base_addr": 0,
+                    "offset": 0,
+                    "read_addr": 0,
+                    "value": None,
+                    "ok": False,
+                    "error": "empty_pointer_chain",
+                }
+            )
+            return steps
+
+        if not self.backend.is_attached():
+            steps.append(
+                {
+                    "step": 0,
+                    "base_addr": 0,
+                    "offset": int(target_chain[0]),
+                    "read_addr": 0,
+                    "value": None,
+                    "ok": False,
+                    "error": "backend_not_attached",
+                }
+            )
+            return steps
+
+        addr = self.backend.get_module_base()
+        if addr <= 0:
+            steps.append(
+                {
+                    "step": 0,
+                    "base_addr": addr,
+                    "offset": int(target_chain[0]),
+                    "read_addr": 0,
+                    "value": None,
+                    "ok": False,
+                    "error": "invalid_module_base",
+                }
+            )
+            return steps
+
+        for idx, offset in enumerate(target_chain):
+            off_int = int(offset)
+            read_addr = addr + off_int
+            if read_addr <= 0 or read_addr > MAX_VALID_POINTER:
+                steps.append(
+                    {
+                        "step": idx,
+                        "base_addr": addr,
+                        "offset": off_int,
+                        "read_addr": read_addr,
+                        "value": None,
+                        "ok": False,
+                        "error": "address_out_of_range",
+                    }
+                )
+                return steps
+
+            val = self.backend.read_u64(read_addr)
+            if val is None:
+                steps.append(
+                    {
+                        "step": idx,
+                        "base_addr": addr,
+                        "offset": off_int,
+                        "read_addr": read_addr,
+                        "value": None,
+                        "ok": False,
+                        "error": "read_failed",
+                    }
+                )
+                return steps
+
+            if val == 0:
+                steps.append(
+                    {
+                        "step": idx,
+                        "base_addr": addr,
+                        "offset": off_int,
+                        "read_addr": read_addr,
+                        "value": 0,
+                        "ok": False,
+                        "error": "null_pointer",
+                    }
+                )
+                return steps
+
+            if val > MAX_VALID_POINTER:
+                steps.append(
+                    {
+                        "step": idx,
+                        "base_addr": addr,
+                        "offset": off_int,
+                        "read_addr": read_addr,
+                        "value": val,
+                        "ok": False,
+                        "error": "non_canonical_pointer",
+                    }
+                )
+                return steps
+
+            steps.append(
+                {
+                    "step": idx,
+                    "base_addr": addr,
+                    "offset": off_int,
+                    "read_addr": read_addr,
+                    "value": val,
+                    "ok": True,
+                    "error": None,
+                }
+            )
+            addr = val
+
+        return steps
 
     def _read_is_player_one(self) -> bool:
         """Check NonPlayerDataAddresses.opponent_side; defaults to True when unavailable."""

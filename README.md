@@ -39,6 +39,12 @@ tekken8_analyzer/
 │       ├── index.html              # 4탭 실전 파훼표·표기법 레전드·전적·레오 치트시트·리플레이 빈도/매핑 단일 페이지 UI
 │       ├── styles.css              # 외부 CDN 없는 다크 테마 실전용 스타일시트
 │       └── app.js                  # Okizeme 540p 영상, 파훼표/치트시트 빠른 필터, 사용 빈도 바 차트 & move_id 매핑
+├── collector/
+│   ├── __init__.py
+│   ├── offsets.py                  # memory_offsets.ini 16진수 파싱, GitHub 동기화, .bak 백업 갱신
+│   ├── memory_reader.py            # Windows ReadProcessMemory 읽기 전용 리더, PE 버전 체크, 포인터 체인 진단
+│   ├── offset_finder.py            # 패치 대응 읽기 전용 오프셋 자동 탐색기 (AoB .text 스캔 + 라이브 링버퍼 스캔)
+│   └── recorder.py                 # 실시간 move_id 프로브, 포인터 진단 포매터, 60Hz SQLite 녹화기
 ├── scripts/
 │   ├── __init__.py
 │   └── sync_frame_data.py          # Wavu Wiki(Cargo API tracksLeft/Right·damage 연동) / TekkenDocs 프레임 데이터 동기화
@@ -52,8 +58,10 @@ tekken8_analyzer/
 │   ├── test_phase4a.py             # Phase 4-A 레오 데이터 보정 및 Okizeme 연동 파훼표(prep) 테스트
 │   ├── test_phase4b_ui.py          # Phase 4-B 로컬 웹 GUI 서버·API 캐시·보안·UI CLI 테스트
 │   ├── test_phase4c.py             # Phase 4-C ws+1+2, 프레임 풀이, SS/SW 파싱, 실측 태깅 DB/API 테스트
-│   └── test_phase4d.py             # Phase 4-D 기술 사용 빈도 프로파일러, 미등록 move_id 매핑 및 UI 필터 테스트
-├── cli.py                          # 치트시트, 데모, sync-wank, matchups, prep, 로컬 웹 GUI(ui) CLI
+│   ├── test_phase4d.py             # Phase 4-D 기술 사용 빈도 프로파일러, 미등록 move_id 매핑 및 UI 필터 테스트
+│   ├── test_phase5a_probe.py       # Phase 5-A 읽기 전용 메모리 프로브 및 리플레이 녹화기 테스트
+│   └── test_phase5b_offset_finder.py # Phase 5-B PE 버전 불일치 감지 및 읽기 전용 오프셋 탐색기 테스트
+├── cli.py                          # 치트시트, 데모, sync-wank, matchups, prep, ui, probe, find-offsets, record CLI
 └── README.md
 ```
 
@@ -98,8 +106,11 @@ python3 cli.py ui --db /tmp/tekken8.db --fight-id 3NJA-AGe2-fn68
 # 브라우저 자동 열기 없이 지정 포트로 실행
 python3 cli.py ui --host 127.0.0.1 --port 8765 --db data/tekken8.db --no-open
 
-# [Windows PC 전용] 읽기 전용 메모리 실시간 프로브 (기술 move_id 변경 시 즉시 출력 & 종료 시 요약)
-py cli.py probe --offsets data/memory_offsets.ini --db data/tekken8.db
+# [Windows PC 전용] 읽기 전용 메모리 실시간 프로브 (PE 버전 자동 검증, --debug로 포인터 체인 단계별 진단)
+py cli.py probe --offsets data/memory_offsets.ini --db data/tekken8.db --debug
+
+# [Windows PC 전용] 패치 후 연습 모드 상태에서 읽기 전용 오프셋 자동 탐색 및 .bak 백업 후 INI 갱신
+py cli.py find-offsets --offsets data/memory_offsets.ini --radius-mb 16 --write
 
 # [Windows PC 전용] ~60Hz 읽기 전용 리플레이/연습 모드 녹화 -> SQLite 적재 및 사용 빈도 요약
 py cli.py record --db data/tekken8.db --p2-char Heihachi --offsets data/memory_offsets.ini
