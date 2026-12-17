@@ -385,3 +385,103 @@ def delete_evasion_note(
     )
     conn.commit()
     return cur.rowcount > 0
+
+
+def _validate_custom_move_id(move_id: Any) -> int:
+    if isinstance(move_id, bool):
+        raise ValueError("'move_id' must be a positive integer (not bool).")
+    try:
+        mid = int(move_id)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid 'move_id': {move_id!r}") from exc
+    if mid <= 0:
+        raise ValueError(f"'move_id' must be > 0 (got {mid}).")
+    return mid
+
+
+def get_custom_move_mappings(
+    conn: sqlite3.Connection,
+) -> dict[int, dict[str, Any]]:
+    """Return user-defined move_id mappings keyed by integer move_id."""
+    rows = conn.execute(
+        """
+        SELECT move_id, command, name, note, updated_at
+        FROM custom_move_mappings
+        ORDER BY move_id ASC
+        """
+    ).fetchall()
+    result: dict[int, dict[str, Any]] = {}
+    for row in rows:
+        mid = int(row["move_id"])
+        result[mid] = {
+            "move_id": mid,
+            "command": str(row["command"]),
+            "name": str(row["name"] or ""),
+            "note": str(row["note"] or ""),
+            "updated_at": str(row["updated_at"]),
+        }
+    return result
+
+
+def upsert_custom_move_mapping(
+    conn: sqlite3.Connection,
+    move_id: int,
+    command: str,
+    name: str = "",
+    note: str = "",
+) -> dict[str, Any]:
+    """Insert or update a user-defined move_id mapping in custom_move_mappings."""
+    mid = _validate_custom_move_id(move_id)
+    clean_command = str(command or "").strip()
+    if not clean_command:
+        raise ValueError("'command' must not be empty.")
+    clean_name = str(name or "").strip()
+    clean_note = str(note or "").strip()
+    updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    conn.execute(
+        """
+        INSERT INTO custom_move_mappings (move_id, command, name, note, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(move_id) DO UPDATE SET
+            command = excluded.command,
+            name = excluded.name,
+            note = excluded.note,
+            updated_at = excluded.updated_at
+        """,
+        (mid, clean_command, clean_name, clean_note, updated_at),
+    )
+    conn.commit()
+    row = conn.execute(
+        """
+        SELECT move_id, command, name, note, updated_at
+        FROM custom_move_mappings
+        WHERE move_id = ?
+        """,
+        (mid,),
+    ).fetchone()
+    return {
+        "move_id": int(row["move_id"]),
+        "command": str(row["command"]),
+        "name": str(row["name"] or ""),
+        "note": str(row["note"] or ""),
+        "updated_at": str(row["updated_at"]),
+    }
+
+
+def delete_custom_move_mapping(conn: sqlite3.Connection, move_id: int) -> bool:
+    """Delete a user-defined move_id mapping and return True if a row was removed."""
+    if isinstance(move_id, bool):
+        return False
+    try:
+        mid = int(move_id)
+    except (TypeError, ValueError):
+        return False
+    if mid <= 0:
+        return False
+    cur = conn.execute(
+        "DELETE FROM custom_move_mappings WHERE move_id = ?",
+        (mid,),
+    )
+    conn.commit()
+    return cur.rowcount > 0

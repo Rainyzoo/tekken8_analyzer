@@ -790,7 +790,7 @@
     "is_homing": false,
     "is_power_crush": false,
     "is_evasive": false,
-    "is_evasive_or_parry": true,
+    "is_evasive_or_parry": false,
     "tracks_cw": false,
     "tracks_ccw": false,
     "weak_to_cw": true,

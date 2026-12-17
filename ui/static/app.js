@@ -12,6 +12,7 @@
       opponent: "Heihachi",
       limit: 10,
       category: "all",
+      quickFilter: "all",
       keyword: "",
       hidePracticed: false,
       data: null,
@@ -34,6 +35,8 @@
     },
     replay: {
       loaded: false,
+      isDemo: true,
+      opponentFilter: "",
       data: null,
     },
   };
@@ -349,6 +352,7 @@
 
     const kw = state.prep.keyword.trim().toLowerCase();
     const catFilter = state.prep.category;
+    const quickFilter = state.prep.quickFilter || "all";
     const hideDone = state.prep.hidePracticed;
 
     const blocks = data.category_meta
@@ -358,6 +362,20 @@
         const filtered = rawMoves.filter((mv) => {
           const done = isMovePracticed(mv.slug, mv.command);
           if (hideDone && done) return false;
+          if (quickFilter === "verified" && mv.sidestep_source !== "verified_user") return false;
+          if (quickFilter === "punishable" && !(mv.on_block !== null && mv.on_block !== undefined && mv.on_block <= -10)) {
+            return false;
+          }
+          if (quickFilter === "plus" && !(mv.on_block !== null && mv.on_block !== undefined && mv.on_block >= 1)) {
+            return false;
+          }
+          if (
+            quickFilter === "low" &&
+            mv.hit_level !== "low" &&
+            !(mv.ko_hit_level || "").includes("하")
+          ) {
+            return false;
+          }
           if (!kw) return true;
           const haystack = [
             mv.command,
@@ -1050,6 +1068,8 @@
 
     const filtered = (data.moves || []).filter((m) => {
       if (m.execution_difficulty > maxDiff) return false;
+      if (filter === "standing" && m.stance !== "standing") return false;
+      if (filter === "ws" && m.stance !== "ws" && m.stance !== "crouching") return false;
       if (filter === "punish" && !m.can_punish) return false;
       if (filter === "tracking" && !(m.tracks_cw || m.tracks_ccw || m.is_homing)) return false;
       if (filter === "low" && m.hit_level !== "low") return false;
@@ -1057,7 +1077,13 @@
       return [m.command, m.name, m.remarks, m.notes].join(" ").toLowerCase().includes(kw);
     });
 
-    document.getElementById("leoAllMovesBody").innerHTML = filtered
+    const bodyEl = document.getElementById("leoAllMovesBody");
+    if (filtered.length === 0) {
+      bodyEl.innerHTML = `<tr><td colspan="10" class="meta-muted">선택한 필터 조건에 해당하는 기술이 없습니다.</td></tr>`;
+      return;
+    }
+
+    bodyEl.innerHTML = filtered
       .map((m) => {
         const trackStr = m.is_homing
           ? `<span class="badge badge-homing">호밍 (양쪽)</span>`
@@ -1091,12 +1117,209 @@
   // ---------- Tab 4: Replay Demo / Phase 2 ----------
   async function loadReplayDemo() {
     try {
-      const data = await apiGetJson("/api/replay-demo");
+      const qs = new URLSearchParams();
+      if (state.replay.opponentFilter) {
+        qs.set("opponent", state.replay.opponentFilter);
+      }
+      const querySuffix = qs.toString() ? `?${qs.toString()}` : "";
+      const data = await apiGetJson(`/api/replay${querySuffix}`);
       state.replay.loaded = true;
+      state.replay.isDemo = Boolean(data.is_demo);
       state.replay.data = data;
       renderReplayDemo(data);
     } catch (err) {
       document.getElementById("replayBanner").textContent = `데모 데이터 로딩 실패: ${err.message}`;
+    }
+  }
+
+  async function refreshReplayUsageOnly() {
+    const qs = new URLSearchParams({
+      demo: state.replay.isDemo ? "1" : "0",
+    });
+    if (state.replay.opponentFilter) {
+      qs.set("opponent", state.replay.opponentFilter);
+    }
+    const resp = await apiGetJson(`/api/move-usage?${qs.toString()}`);
+    if (state.replay.data) {
+      state.replay.data.move_usage = resp.move_usage;
+      state.replay.data.custom_mappings = resp.custom_mappings;
+    } else {
+      state.replay.data = resp;
+    }
+    renderReplayMoveUsage(resp.move_usage, resp.custom_mappings);
+  }
+
+  function renderReplayMoveUsage(usage, customMappings) {
+    const metaEl = document.getElementById("replayUsageMeta");
+    const filterEl = document.getElementById("replayOpponentFilter");
+    const usageBody = document.getElementById("replayMoveUsageBody");
+    const unkCountEl = document.getElementById("replayUnknownCount");
+    const unkBody = document.getElementById("replayUnknownMovesBody");
+    const customSection = document.getElementById("replayCustomMappingsSection");
+    const customBody = document.getElementById("replayCustomMappingsBody");
+    if (!usage || !usageBody || !unkBody) return;
+
+    const opps = usage.available_opponents || [];
+    const currentOpp = state.replay.opponentFilter || "";
+    if (filterEl) {
+      filterEl.innerHTML = [
+        `<option value="">전체 상대</option>`,
+        ...opps.map(
+          (opp) =>
+            `<option value="${escapeHtml(opp)}" ${
+              opp.toLowerCase() === currentOpp.toLowerCase() ? "selected" : ""
+            }>vs ${escapeHtml(opp)}</option>`
+        ),
+      ].join("");
+    }
+
+    if (metaEl) {
+      metaEl.textContent = `총 ${usage.total_activations}회 (등록 ${usage.known_activation_count} / 미등록 ${usage.unknown_activation_count})`;
+    }
+
+    const known = (usage.known_moves || []).slice(0, 10);
+    if (known.length === 0) {
+      usageBody.innerHTML = `<p class="meta-muted">선택한 조건에서 집계된 등록 기술 발동 기록이 없습니다.</p>`;
+    } else {
+      usageBody.innerHTML = known
+        .map((m, idx) => {
+          const widthPct = Math.min(100, Math.max(2, Number(m.share_pct || 0)));
+          const isCustom = m.mapping_source === "custom";
+          const srcBadge = isCustom
+            ? `<span class="badge badge-custom">사용자 매핑</span>`
+            : `<span class="badge badge-neutral">레오 DB</span>`;
+          const dmgCls =
+            m.avg_net_damage > 0
+              ? "frame-pos"
+              : m.avg_net_damage < 0
+              ? "frame-neg-punish"
+              : "";
+          return `
+            <div class="usage-row">
+              <div class="usage-row-top">
+                <div class="usage-title-group">
+                  <span class="mono meta-muted">#${idx + 1}</span>
+                  <span class="cmd-cell">${escapeHtml(m.command)}</span>
+                  <span>${escapeHtml(m.name || "-")}</span>
+                  ${srcBadge}
+                </div>
+                <span class="mono"><strong>${m.count}회</strong></span>
+              </div>
+              <div class="usage-bar-wrap">
+                <div class="usage-bar-track">
+                  <div class="usage-bar-fill ${isCustom ? "custom-fill" : ""}" style="width:${widthPct.toFixed(1)}%"></div>
+                </div>
+                <span class="usage-pct-label mono">${m.share_pct.toFixed(1)}%</span>
+              </div>
+              <div class="usage-metrics-row">
+                <span>적중 ${m.hit_count} · 가드 ${m.block_count} · 헛침 ${m.whiff_count} · 피격 ${m.punished_count}</span>
+                <span>평균 ΔHP <strong class="mono ${dmgCls}">${m.avg_net_damage >= 0 ? "+" : ""}${m.avg_net_damage.toFixed(1)}</strong></span>
+                <span>유리/불리 <strong class="mono">${m.in_advantage_count}/${m.in_disadvantage_count}</strong></span>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+    }
+
+    const unknowns = usage.unknown_moves || [];
+    if (unkCountEl) {
+      unkCountEl.textContent =
+        unknowns.length > 0
+          ? `${unknowns.length}종 (${usage.unknown_activation_count}회) 미등록`
+          : "모두 매핑 완료";
+    }
+    if (unknowns.length === 0) {
+      unkBody.innerHTML = `<p class="meta-muted">감지된 미등록 move_id가 없습니다.</p>`;
+    } else {
+      unkBody.innerHTML = unknowns
+        .map((unk) => {
+          const sampleText = (unk.sample_frames || [])
+            .slice(0, 3)
+            .map((s) => `${s.match_id}#F${s.frame}`)
+            .join(", ");
+          return `
+            <div class="unknown-move-row" data-move-id="${unk.move_id}">
+              <div class="unknown-move-head">
+                <div>
+                  <span class="cmd-cell mono">move_id #${unk.move_id}</span>
+                  <span class="badge badge-warn">${unk.count}회 (${unk.share_pct.toFixed(1)}%)</span>
+                </div>
+                <span class="meta-muted mono">${escapeHtml(sampleText || "-")}</span>
+              </div>
+              <div class="usage-metrics-row">
+                <span>매치: ${escapeHtml((unk.match_ids || []).join(", ") || "-")}</span>
+                <span>적중 ${unk.hit_count} · 가드 ${unk.block_count} · 헛침 ${unk.whiff_count}</span>
+              </div>
+              <div class="mapping-inline-form">
+                <input type="text" class="mapping-input mapping-cmd-input" placeholder="커맨드 (예: b+4,1+2)" aria-label="move_id ${unk.move_id} 커맨드" />
+                <input type="text" class="mapping-input mapping-name-input" placeholder="기술명 (선택)" aria-label="move_id ${unk.move_id} 기술명" />
+                <button type="button" class="btn btn-primary btn-sm save-mapping-btn" data-move-id="${unk.move_id}">매핑 저장</button>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+    }
+
+    const savedMaps = customMappings || [];
+    if (customSection && customBody) {
+      if (savedMaps.length === 0) {
+        customSection.classList.add("hidden");
+        customBody.innerHTML = "";
+      } else {
+        customSection.classList.remove("hidden");
+        customBody.innerHTML = savedMaps
+          .map(
+            (cm) => `
+              <div class="custom-mapping-row" data-move-id="${cm.move_id}">
+                <div class="mapping-inline-form">
+                  <span class="cmd-cell mono">#${cm.move_id}</span>
+                  <input type="text" class="mapping-input mapping-cmd-input" value="${escapeHtml(cm.command)}" aria-label="커스텀 매핑 #${cm.move_id} 커맨드" />
+                  <input type="text" class="mapping-input mapping-name-input" value="${escapeHtml(cm.name || "")}" placeholder="기술명" aria-label="커스텀 매핑 #${cm.move_id} 기술명" />
+                  <button type="button" class="btn btn-secondary btn-sm update-mapping-btn" data-move-id="${cm.move_id}">수정</button>
+                  <button type="button" class="btn btn-danger-ghost btn-sm delete-mapping-btn" data-move-id="${cm.move_id}">삭제</button>
+                </div>
+              </div>
+            `
+          )
+          .join("");
+      }
+    }
+  }
+
+  async function submitMoveMapping(moveId, command, name) {
+    const statusEl = document.getElementById("replayMappingStatus");
+    if (statusEl) {
+      statusEl.classList.remove("error");
+      statusEl.textContent = command ? "매핑 저장 중..." : "매핑 삭제 중...";
+    }
+    try {
+      const resp = await fetch("/api/move-mapping", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          move_id: Number(moveId),
+          command: command || "",
+          name: name || "",
+          note: "",
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || `HTTP ${resp.status}`);
+      }
+      await refreshReplayUsageOnly();
+      if (statusEl) {
+        statusEl.textContent = data.deleted
+          ? `#${moveId} 매핑 삭제됨`
+          : `#${moveId} → ${command} 저장됨`;
+      }
+    } catch (err) {
+      if (statusEl) {
+        statusEl.classList.add("error");
+        statusEl.textContent = `오류: ${err.message}`;
+      }
     }
   }
 
@@ -1127,6 +1350,8 @@
         <div class="kpi-sub">무근거 ${vc.unjustified_risk || 0} · 연타 ${vc.autopilot_repeat || 0} · 연계손실 ${vc.string_risk || 0}</div>
       </div>
     `;
+
+    renderReplayMoveUsage(data.move_usage, data.custom_mappings);
 
     document.getElementById("replayEvBody").innerHTML = (data.advantage_ev || [])
       .map(
@@ -1288,6 +1513,19 @@
       renderPrepList();
     });
 
+    const quickFilterChips = document.getElementById("prepQuickFilterChips");
+    if (quickFilterChips) {
+      quickFilterChips.addEventListener("click", (e) => {
+        const btn = e.target.closest(".pill-btn");
+        if (!btn) return;
+        state.prep.quickFilter = btn.dataset.quick || "all";
+        quickFilterChips.querySelectorAll(".pill-btn").forEach((b) => {
+          b.classList.toggle("active", b === btn);
+        });
+        renderPrepList();
+      });
+    }
+
     document.getElementById("prepKeywordInput").addEventListener("input", (e) => {
       state.prep.keyword = e.target.value;
       renderPrepList();
@@ -1374,6 +1612,61 @@
       state.cheatsheet.keyword = e.target.value;
       renderLeoAllMovesTable();
     });
+
+    // Tab 4: Replay Opponent filter & Unknown/Custom move_id mapping handlers
+    const replayOppFilter = document.getElementById("replayOpponentFilter");
+    if (replayOppFilter) {
+      replayOppFilter.addEventListener("change", (e) => {
+        state.replay.opponentFilter = e.target.value;
+        refreshReplayUsageOnly().catch((err) => {
+          const st = document.getElementById("replayMappingStatus");
+          if (st) {
+            st.classList.add("error");
+            st.textContent = `필터 오류: ${err.message}`;
+          }
+        });
+      });
+    }
+
+    const replayUnknownBody = document.getElementById("replayUnknownMovesBody");
+    if (replayUnknownBody) {
+      replayUnknownBody.addEventListener("click", (e) => {
+        const btn = e.target.closest(".save-mapping-btn");
+        if (!btn) return;
+        const row = btn.closest(".unknown-move-row");
+        if (!row) return;
+        const cmd = row.querySelector(".mapping-cmd-input")?.value.trim() || "";
+        const name = row.querySelector(".mapping-name-input")?.value.trim() || "";
+        if (!cmd) {
+          const statusEl = document.getElementById("replayMappingStatus");
+          if (statusEl) {
+            statusEl.classList.add("error");
+            statusEl.textContent = "커맨드를 입력해 주세요.";
+          }
+          return;
+        }
+        submitMoveMapping(btn.dataset.moveId, cmd, name);
+      });
+    }
+
+    const replayCustomBody = document.getElementById("replayCustomMappingsBody");
+    if (replayCustomBody) {
+      replayCustomBody.addEventListener("click", (e) => {
+        const updBtn = e.target.closest(".update-mapping-btn");
+        if (updBtn) {
+          const row = updBtn.closest(".custom-mapping-row");
+          if (!row) return;
+          const cmd = row.querySelector(".mapping-cmd-input")?.value.trim() || "";
+          const name = row.querySelector(".mapping-name-input")?.value.trim() || "";
+          submitMoveMapping(updBtn.dataset.moveId, cmd, name);
+          return;
+        }
+        const delBtn = e.target.closest(".delete-mapping-btn");
+        if (delBtn) {
+          submitMoveMapping(delBtn.dataset.moveId, "", "");
+        }
+      });
+    }
   }
 
   document.addEventListener("DOMContentLoaded", () => {

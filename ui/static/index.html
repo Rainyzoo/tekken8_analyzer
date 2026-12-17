@@ -175,6 +175,17 @@
             </label>
           </div>
         </div>
+
+        <div class="quick-filter-bar">
+          <span class="control-label">빠른 필터</span>
+          <div id="prepQuickFilterChips" class="pill-row" role="group" aria-label="파훼표 빠른 필터">
+            <button type="button" class="pill-btn active" data-quick="all">전체</button>
+            <button type="button" class="pill-btn" data-quick="verified">내 실측만</button>
+            <button type="button" class="pill-btn" data-quick="punishable">확정 딜캐(-10↓)</button>
+            <button type="button" class="pill-btn" data-quick="plus">가드 이득(+)</button>
+            <button type="button" class="pill-btn" data-quick="low">하단</button>
+          </div>
+        </div>
       </div>
 
       <div class="prep-split-grid">
@@ -437,7 +448,7 @@
       <div class="two-col-grid">
         <div class="panel-card">
           <div class="card-head">
-            <h2>선자세 확정 딜캐 (10F ~ 15F)</h2>
+            <h2>선자세 확정 딜캐 (10F ~ 16F)</h2>
             <span class="card-sub">can_punish = True &amp; standing</span>
           </div>
           <div class="table-wrap">
@@ -488,7 +499,9 @@
         <div class="filter-bar">
           <div id="leoStanceFilter" class="pill-row">
             <button type="button" class="pill-btn active" data-filter="all" id="leoAllCountBtn">전체 (25)</button>
-            <button type="button" class="pill-btn" data-filter="punish">확정 딜캐기</button>
+            <button type="button" class="pill-btn" data-filter="standing">선자세</button>
+            <button type="button" class="pill-btn" data-filter="ws">기상(ws)</button>
+            <button type="button" class="pill-btn" data-filter="punish">확정 딜캐만</button>
             <button type="button" class="pill-btn" data-filter="tracking">CW/CCW 추적기</button>
             <button type="button" class="pill-btn" data-filter="low">하단</button>
           </div>
@@ -533,6 +546,36 @@
       </div>
 
       <div id="replayOverviewGrid" class="kpi-grid"></div>
+
+      <div class="two-col-grid">
+        <div class="panel-card" id="replayMoveUsageCard">
+          <div class="card-head">
+            <h2>레오 기술 사용 빈도 TOP</h2>
+            <div class="replay-filter-controls">
+              <span id="replayUsageMeta" class="card-sub"></span>
+              <select id="replayOpponentFilter" class="select-input" aria-label="상대 캐릭터 필터">
+                <option value="">전체 상대</option>
+              </select>
+            </div>
+          </div>
+          <div id="replayMoveUsageBody" class="usage-list"></div>
+        </div>
+
+        <div class="panel-card" id="replayUnknownMovesCard">
+          <div class="card-head">
+            <h2>미등록 move_id 자동 감지</h2>
+            <div class="replay-filter-controls">
+              <span id="replayUnknownCount" class="card-sub"></span>
+              <span id="replayMappingStatus" class="evasion-save-status"></span>
+            </div>
+          </div>
+          <div id="replayUnknownMovesBody" class="unknown-list"></div>
+          <div id="replayCustomMappingsSection" class="custom-mapping-section hidden">
+            <h3>저장된 커스텀 매핑</h3>
+            <div id="replayCustomMappingsBody"></div>
+          </div>
+        </div>
+      </div>
 
       <div class="two-col-grid">
         <div class="panel-card">

@@ -373,7 +373,7 @@ def build_demo_deathmatch_frames() -> list[tuple[dict[str, Any], list[dict[str, 
             "match_id": match_id,
             "played_at": f"2026-12-15T14:{idx:02d}:00Z",
             "p1_char": "Leo",
-            "p2_char": "Jin",
+            "p2_char": "Jin" if idx <= 3 else "Heihachi",
             "match_type": "deathmatch",
             "version_tag": "3.03.01",
         }
@@ -413,7 +413,35 @@ def build_demo_deathmatch_frames() -> list[tuple[dict[str, Any], list[dict[str, 
                 )
                 cursor = _emit_neutral_gap(frames, match_id, cursor, 16, p1_hp, p2_hp)
 
-            if idx == 2:
+            if idx == 1:
+                # Demo showcase: db+2,4 (125) and unmapped move_id 901 in neutral
+                cursor, p1_hp, p2_hp = _emit_p1_attack(
+                    frames,
+                    match_id,
+                    cursor,
+                    p1_hp,
+                    p2_hp,
+                    move_id=125,  # db+2,4
+                    startup=16,
+                    outcome="hit",
+                    dmg=40,
+                    adv_on_end=0,
+                )
+                cursor = _emit_neutral_gap(frames, match_id, cursor, 16, p1_hp, p2_hp)
+                cursor, p1_hp, p2_hp = _emit_p1_attack(
+                    frames,
+                    match_id,
+                    cursor,
+                    p1_hp,
+                    p2_hp,
+                    move_id=901,  # unknown move_id demo sample
+                    startup=14,
+                    outcome="hit",
+                    dmg=22,
+                    adv_on_end=0,
+                )
+                cursor = _emit_neutral_gap(frames, match_id, cursor, 16, p1_hp, p2_hp)
+            elif idx == 2:
                 # 1) Guarded -13 move in close range (1.60) without punishing -> confirmed missed punish
                 cursor, p1_hp, p2_hp = _emit_p1_guard_blockstun(
                     frames,
@@ -440,6 +468,33 @@ def build_demo_deathmatch_frames() -> list[tuple[dict[str, Any], list[dict[str, 
                     block_distance=1.50,
                     exit_distance=2.85,
                 )
+                # Demo showcase: ws+1+2 (124) and unknown move_id 901
+                cursor, p1_hp, p2_hp = _emit_p1_attack(
+                    frames,
+                    match_id,
+                    cursor,
+                    p1_hp,
+                    p2_hp,
+                    move_id=124,  # ws+1+2
+                    startup=13,
+                    outcome="hit",
+                    dmg=25,
+                    adv_on_end=0,
+                )
+                cursor = _emit_neutral_gap(frames, match_id, cursor, 16, p1_hp, p2_hp)
+                cursor, p1_hp, p2_hp = _emit_p1_attack(
+                    frames,
+                    match_id,
+                    cursor,
+                    p1_hp,
+                    p2_hp,
+                    move_id=901,  # unknown move_id demo sample
+                    startup=14,
+                    outcome="blocked_safe",
+                    dmg=0,
+                    adv_on_end=0,
+                )
+                cursor = _emit_neutral_gap(frames, match_id, cursor, 16, p1_hp, p2_hp)
             elif idx == 3:
                 # 1) Blocked -5 move followed by reckless df+1 mash -> unjustified_risk
                 cursor, p1_hp, p2_hp = _emit_p1_attack(
@@ -523,6 +578,21 @@ def build_demo_deathmatch_frames() -> list[tuple[dict[str, Any], list[dict[str, 
                 )
                 cursor = _emit_neutral_gap(frames, match_id, cursor, 16, p1_hp, p2_hp)
 
+                # 4) Demo showcase: db+2,4 (125) guarded safe
+                cursor, p1_hp, p2_hp = _emit_p1_attack(
+                    frames,
+                    match_id,
+                    cursor,
+                    p1_hp,
+                    p2_hp,
+                    move_id=125,  # db+2,4
+                    startup=16,
+                    outcome="blocked_safe",
+                    dmg=0,
+                    adv_on_end=0,
+                )
+                cursor = _emit_neutral_gap(frames, match_id, cursor, 16, p1_hp, p2_hp)
+
         elif idx in (4, 5):
             # Late matches 4~5: opponent adapts to low_pokes (blocked/punished), mid_pokes stay solid
             for rep in range(2):
@@ -567,6 +637,32 @@ def build_demo_deathmatch_frames() -> list[tuple[dict[str, Any], list[dict[str, 
                     follow_up_startup=15,
                     follow_up_dmg=0,
                 )
+                cursor, p1_hp, p2_hp = _emit_p1_attack(
+                    frames,
+                    match_id,
+                    cursor,
+                    p1_hp,
+                    p2_hp,
+                    move_id=124,  # ws+1+2
+                    startup=13,
+                    outcome="hit",
+                    dmg=25,
+                    adv_on_end=0,
+                )
+                cursor = _emit_neutral_gap(frames, match_id, cursor, 16, p1_hp, p2_hp)
+                cursor, p1_hp, p2_hp = _emit_p1_attack(
+                    frames,
+                    match_id,
+                    cursor,
+                    p1_hp,
+                    p2_hp,
+                    move_id=902,  # unknown move_id demo sample
+                    startup=15,
+                    outcome="hit",
+                    dmg=18,
+                    adv_on_end=0,
+                )
+                cursor = _emit_neutral_gap(frames, match_id, cursor, 16, p1_hp, p2_hp)
             elif idx == 5:
                 # Repeat df+1 (102) 3 times consecutively -> autopilot_repeat (while mid_poke stays solid)
                 for rep_idx in range(3):
@@ -585,6 +681,32 @@ def build_demo_deathmatch_frames() -> list[tuple[dict[str, Any], list[dict[str, 
                     cursor = _emit_neutral_gap(
                         frames, match_id, cursor, 16, p1_hp, p2_hp
                     )
+                cursor, p1_hp, p2_hp = _emit_p1_attack(
+                    frames,
+                    match_id,
+                    cursor,
+                    p1_hp,
+                    p2_hp,
+                    move_id=125,  # db+2,4
+                    startup=16,
+                    outcome="hit",
+                    dmg=40,
+                    adv_on_end=0,
+                )
+                cursor = _emit_neutral_gap(frames, match_id, cursor, 16, p1_hp, p2_hp)
+                cursor, p1_hp, p2_hp = _emit_p1_attack(
+                    frames,
+                    match_id,
+                    cursor,
+                    p1_hp,
+                    p2_hp,
+                    move_id=901,  # unknown move_id demo sample
+                    startup=14,
+                    outcome="whiffed",
+                    dmg=0,
+                    adv_on_end=0,
+                )
+                cursor = _emit_neutral_gap(frames, match_id, cursor, 16, p1_hp, p2_hp)
 
         else:
             # Match 6: low_poke remains shut down, and in the last 5 advantage exchanges
@@ -613,6 +735,21 @@ def build_demo_deathmatch_frames() -> list[tuple[dict[str, Any], list[dict[str, 
                 outcome="blocked_safe",
                 dmg=0,
                 adv_on_end=-12,
+            )
+            cursor = _emit_neutral_gap(frames, match_id, cursor, 16, p1_hp, p2_hp)
+
+            # Demo showcase: unknown move_id 902 before final 5-turn CW loop
+            cursor, p1_hp, p2_hp = _emit_p1_attack(
+                frames,
+                match_id,
+                cursor,
+                p1_hp,
+                p2_hp,
+                move_id=902,
+                startup=15,
+                outcome="blocked_safe",
+                dmg=0,
+                adv_on_end=0,
             )
             cursor = _emit_neutral_gap(frames, match_id, cursor, 16, p1_hp, p2_hp)
 
@@ -671,9 +808,13 @@ def run_demo(
     moves = load_moves(moves_path)
     moves_map = build_moves_map(moves)
     sim_matches = build_demo_deathmatch_frames()
+    all_raw_frames: list[dict[str, Any]] = []
+    matches_meta: dict[str, str] = {}
 
     with closing(init_db(db_path)) as conn:
         for match_meta, raw_frames in sim_matches:
+            matches_meta[str(match_meta["match_id"])] = str(match_meta.get("p2_char") or "")
+            all_raw_frames.extend(raw_frames)
             insert_match(conn, match_meta)
             # Persist deduplicated raw_frames into SQLite raw_frames table
             for frame in deduplicate_and_sort_frames(raw_frames):
@@ -706,6 +847,8 @@ def run_demo(
         persisted_events,
         moves_map,
         match_turns_list=grouped_matches,
+        raw_frames=all_raw_frames,
+        matches_meta=matches_meta,
     )
 
 

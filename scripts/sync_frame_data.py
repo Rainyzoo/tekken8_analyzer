@@ -310,6 +310,7 @@ def parse_wavu_cargo_json(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 reach_source_wavu = "wavu_wiki"
 
         crush_raw = _non_null(row.get("crush"))
+        root_crush_raw = _non_null(chain[0].get("crush")) if chain else crush_raw
         startup = parse_first_int(root_startup_raw)
         if startup is None:
             startup = parse_first_int(crush_raw) or 0
@@ -335,7 +336,7 @@ def parse_wavu_cargo_json(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
         notes = clean_notes(row.get("notes"))
         is_homing, is_power_crush, is_evasive = detect_flags(notes, crush=crush_raw)
         is_evasive_or_parry = detect_evasive_or_parry(
-            notes, crush=crush_raw, is_evasive=is_evasive
+            notes, crush=root_crush_raw, is_evasive=is_evasive
         )
 
         entry = {
@@ -786,11 +787,12 @@ def merge_moves(
         is_evasive = bool(
             src.get("is_evasive", False) or override.get("is_evasive", False)
         )
-        is_evasive_or_parry = bool(
-            is_evasive
-            or src.get("is_evasive_or_parry", False)
-            or override.get("is_evasive_or_parry", False)
-        )
+        if "is_evasive_or_parry" in override and override["is_evasive_or_parry"] is not None:
+            is_evasive_or_parry = bool(override["is_evasive_or_parry"])
+        else:
+            is_evasive_or_parry = bool(
+                is_evasive or src.get("is_evasive_or_parry", False)
+            )
 
         merged.append(
             {

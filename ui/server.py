@@ -47,15 +47,19 @@ from analyzer.report_generator import (
     REACTION_LABELS_KO,
     _extract_special_remarks,
 )
+from analyzer.usage_profiler import analyze_move_usage
 from db.database import (
     ALLOWED_EVASION_TAGS,
+    delete_custom_move_mapping,
     delete_evasion_note,
+    get_custom_move_mappings,
     get_evasion_notes,
     get_online_matches,
     init_db,
     insert_match,
     insert_raw_frame,
     insert_turn_event,
+    upsert_custom_move_mapping,
     upsert_evasion_note,
     upsert_online_match,
 )
@@ -609,15 +613,79 @@ class UIAppState:
             "moves": enriched,
         }
 
-    def build_replay_demo_response(self) -> dict[str, Any]:
+    def _load_custom_move_mappings(self) -> dict[int, dict[str, Any]]:
+        if self.db_path == ":memory:" or not Path(self.db_path).exists():
+            return {}
+        with closing(init_db(self.db_path)) as conn:
+            return get_custom_move_mappings(conn)
+
+    def _load_replay_dataset(
+        self,
+        *,
+        demo: bool = True,
+        moves_map: dict[int, dict[str, Any]],
+    ) -> tuple[bool, list[dict[str, Any]], list[dict[str, Any]], list[list[dict[str, Any]]], dict[str, str]]:
+        if not demo and self.db_path != ":memory:" and Path(self.db_path).exists():
+            with closing(init_db(self.db_path)) as conn:
+                raw_cnt = int(
+                    conn.execute("SELECT COUNT(*) FROM raw_frames").fetchone()[0]
+                )
+                turn_cnt = int(
+                    conn.execute("SELECT COUNT(*) FROM turn_events").fetchone()[0]
+                )
+                if raw_cnt > 0 or turn_cnt > 0:
+                    matches_meta = {
+                        str(row["match_id"]): str(row["p2_char"] or "")
+                        for row in conn.execute(
+                            "SELECT match_id, p2_char FROM matches"
+                        ).fetchall()
+                    }
+                    raw_frames = [
+                        dict(row)
+                        for row in conn.execute(
+                            "SELECT * FROM raw_frames ORDER BY match_id, game_frame_count, id"
+                        ).fetchall()
+                    ]
+                    events = [
+                        dict(row)
+                        for row in conn.execute(
+                            "SELECT * FROM turn_events ORDER BY match_id, start_frame, turn_id"
+                        ).fetchall()
+                    ]
+                    if not events and raw_frames:
+                        frames_by_match: dict[str, list[dict[str, Any]]] = {}
+                        for rf in raw_frames:
+                            frames_by_match.setdefault(str(rf["match_id"]), []).append(rf)
+                        derived: list[dict[str, Any]] = []
+                        for mid, m_frames in frames_by_match.items():
+                            extracted = extract_turns(m_frames, moves_map)
+                            audited_m = audit_reasoning(extracted, moves_map)
+                            for turn in audited_m:
+                                turn["match_id"] = mid
+                                derived.append(turn)
+                        events = derived
+
+                    grouped_matches: list[list[dict[str, Any]]] = []
+                    by_match: dict[str, list[dict[str, Any]]] = {}
+                    for event in events:
+                        mid = str(event.get("match_id") or "")
+                        if mid not in by_match:
+                            by_match[mid] = []
+                            grouped_matches.append(by_match[mid])
+                        by_match[mid].append(event)
+                    return False, raw_frames, events, grouped_matches, matches_meta
+
         from cli import build_demo_deathmatch_frames
 
-        moves = load_moves(self.moves_path)
-        moves_map = build_moves_map(moves)
         sim_matches = build_demo_deathmatch_frames()
-
+        all_raw_frames: list[dict[str, Any]] = []
+        matches_meta = {}
         with closing(init_db(":memory:")) as conn:
             for match_meta, raw_frames in sim_matches:
+                matches_meta[str(match_meta["match_id"])] = str(
+                    match_meta.get("p2_char") or ""
+                )
+                all_raw_frames.extend(raw_frames)
                 insert_match(conn, match_meta)
                 for frame in deduplicate_and_sort_frames(raw_frames):
                     insert_raw_frame(conn, frame)
@@ -634,14 +702,37 @@ class UIAppState:
                 ).fetchall()
             ]
 
-        grouped_matches: list[list[dict[str, Any]]] = []
-        by_match: dict[str, list[dict[str, Any]]] = {}
+        grouped_matches = []
+        by_match = {}
         for event in events:
             mid = str(event["match_id"])
             if mid not in by_match:
                 by_match[mid] = []
                 grouped_matches.append(by_match[mid])
             by_match[mid].append(event)
+
+        return True, all_raw_frames, events, grouped_matches, matches_meta
+
+    def build_replay_response(
+        self,
+        *,
+        demo: bool = True,
+        opponent_filter: str | None = None,
+    ) -> dict[str, Any]:
+        moves = load_moves(self.moves_path)
+        moves_map = build_moves_map(moves)
+        is_demo, all_raw_frames, events, grouped_matches, matches_meta = (
+            self._load_replay_dataset(demo=demo, moves_map=moves_map)
+        )
+        custom_mappings = self._load_custom_move_mappings()
+        move_usage = analyze_move_usage(
+            all_raw_frames,
+            events,
+            moves,
+            custom_mappings=custom_mappings,
+            opponent_filter=opponent_filter,
+            matches_meta=matches_meta,
+        )
 
         adv_ev_raw = calculate_advantage_ev(events, moves_map)
         advantage_ev = [
@@ -733,10 +824,16 @@ class UIAppState:
             for m in counter_adj.get("recommended_moves", [])
         ]
 
+        banner_message = (
+            "현재 데모 데이터 표시 중 — PC판 메모리 로거 연동 시 실전 리플레이 표시 예정"
+            if is_demo
+            else f"실전 리플레이 DB 분석 표시 중 ({len(grouped_matches)}판 / {self.db_path})"
+        )
+
         return {
             "ok": True,
-            "is_demo": True,
-            "banner_message": "현재 데모 데이터 표시 중 — PC판 메모리 로거 연동 시 실전 리플레이 표시 예정",
+            "is_demo": is_demo,
+            "banner_message": banner_message,
             "overview": {
                 "match_count": len(grouped_matches),
                 "turn_count": len(events),
@@ -765,7 +862,91 @@ class UIAppState:
                 "reaction_rates": reaction_rates_labeled,
                 "recommended_moves": recommended_counter_moves,
             },
+            "move_usage": move_usage,
+            "custom_mappings": list(custom_mappings.values()),
         }
+
+    def build_replay_demo_response(
+        self, *, opponent_filter: str | None = None
+    ) -> dict[str, Any]:
+        return self.build_replay_response(
+            demo=True, opponent_filter=opponent_filter
+        )
+
+    def build_move_usage_response(
+        self,
+        *,
+        demo: bool = False,
+        opponent_filter: str | None = None,
+    ) -> dict[str, Any]:
+        moves = load_moves(self.moves_path)
+        moves_map = build_moves_map(moves)
+        is_demo, all_raw_frames, events, _grouped, matches_meta = (
+            self._load_replay_dataset(demo=demo, moves_map=moves_map)
+        )
+        custom_mappings = self._load_custom_move_mappings()
+        move_usage = analyze_move_usage(
+            all_raw_frames,
+            events,
+            moves,
+            custom_mappings=custom_mappings,
+            opponent_filter=opponent_filter,
+            matches_meta=matches_meta,
+        )
+        return {
+            "ok": True,
+            "is_demo": is_demo,
+            "opponent_filter": move_usage["opponent_filter"],
+            "move_usage": move_usage,
+            "custom_mappings": list(custom_mappings.values()),
+        }
+
+    def save_custom_move_mapping(
+        self,
+        *,
+        move_id: Any,
+        command: str = "",
+        name: str = "",
+        note: str = "",
+    ) -> dict[str, Any]:
+        if isinstance(move_id, bool):
+            raise ValueError("'move_id' must be a positive integer.")
+        try:
+            mid = int(move_id)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid 'move_id': {move_id!r}") from exc
+        if mid <= 0:
+            raise ValueError(f"'move_id' must be > 0 (got {mid}).")
+
+        clean_cmd = str(command or "").strip()
+        clean_name = str(name or "").strip()
+        clean_note = str(note or "").strip()
+
+        with closing(init_db(self.db_path)) as conn:
+            if not clean_cmd:
+                deleted = delete_custom_move_mapping(conn, mid)
+                all_maps = list(get_custom_move_mappings(conn).values())
+                return {
+                    "ok": True,
+                    "deleted": deleted,
+                    "move_id": mid,
+                    "custom_mappings": all_maps,
+                }
+            saved = upsert_custom_move_mapping(
+                conn,
+                mid,
+                clean_cmd,
+                name=clean_name,
+                note=clean_note,
+            )
+            all_maps = list(get_custom_move_mappings(conn).values())
+            return {
+                "ok": True,
+                "deleted": False,
+                "move_id": mid,
+                "mapping": saved,
+                "custom_mappings": all_maps,
+            }
 
 
 class LocalUIHTTPServer(ThreadingHTTPServer):
@@ -983,7 +1164,35 @@ class LocalUIRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/replay-demo":
-                self._send_json(HTTPStatus.OK, state.build_replay_demo_response())
+                opp = (query.get("opponent") or [None])[0]
+                self._send_json(
+                    HTTPStatus.OK,
+                    state.build_replay_demo_response(opponent_filter=opp),
+                )
+                return
+
+            if path == "/api/replay":
+                demo_raw = ((query.get("demo") or ["0"])[0] or "").strip().lower()
+                demo_flag = demo_raw in ("1", "true", "yes")
+                opp = (query.get("opponent") or [None])[0]
+                self._send_json(
+                    HTTPStatus.OK,
+                    state.build_replay_response(
+                        demo=demo_flag, opponent_filter=opp
+                    ),
+                )
+                return
+
+            if path == "/api/move-usage":
+                demo_raw = ((query.get("demo") or ["0"])[0] or "").strip().lower()
+                demo_flag = demo_raw in ("1", "true", "yes")
+                opp = (query.get("opponent") or [None])[0]
+                self._send_json(
+                    HTTPStatus.OK,
+                    state.build_move_usage_response(
+                        demo=demo_flag, opponent_filter=opp
+                    ),
+                )
                 return
 
             self._send_json(
@@ -1000,7 +1209,7 @@ class LocalUIRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlsplit(self.path)
-        if parsed.path not in ("/api/sync-wank", "/api/evasion-tag"):
+        if parsed.path not in ("/api/sync-wank", "/api/evasion-tag", "/api/move-mapping"):
             self._send_json(
                 HTTPStatus.NOT_FOUND,
                 {"ok": False, "error": f"Unknown POST endpoint: {parsed.path}"},
@@ -1020,6 +1229,16 @@ class LocalUIRequestHandler(BaseHTTPRequestHandler):
                     char_slug=str(payload.get("char_slug") or ""),
                     move_key=str(payload.get("move_key") or ""),
                     tags=payload.get("tags") if "tags" in payload else [],
+                    note=str(payload.get("note") or ""),
+                )
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if parsed.path == "/api/move-mapping":
+                result = state.save_custom_move_mapping(
+                    move_id=payload.get("move_id"),
+                    command=str(payload.get("command") or ""),
+                    name=str(payload.get("name") or ""),
                     note=str(payload.get("note") or ""),
                 )
                 self._send_json(HTTPStatus.OK, result)

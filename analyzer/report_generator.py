@@ -295,8 +295,12 @@ def generate_match_report(
     events: list[dict[str, Any]],
     moves_map: dict[int, dict[str, Any]],
     match_turns_list: list[list[dict[str, Any]]] | None = None,
+    *,
+    raw_frames: list[dict[str, Any]] | None = None,
+    custom_mappings: dict[int, dict[str, Any]] | list[dict[str, Any]] | None = None,
+    matches_meta: dict[str, str] | list[dict[str, Any]] | None = None,
 ) -> str:
-    """Combine core engine and deathmatch analytics into a structured Markdown report."""
+    """Combine core engine, deathmatch, and move usage analytics into a Markdown report."""
     adv_ev = calculate_advantage_ev(events, moves_map)
     punish_eval = evaluate_punish_opportunities(events, moves_map)
     confirmed_misses = punish_eval["confirmed_misses"]
@@ -313,6 +317,16 @@ def generate_match_report(
 
     adaptation = analyze_adaptation(match_turns_list, moves_map)
     counter_adj = recommend_counter_adjustment(events, moves_map)
+
+    from analyzer.usage_profiler import analyze_move_usage
+
+    usage = analyze_move_usage(
+        raw_frames,
+        events,
+        moves_map,
+        custom_mappings=custom_mappings,
+        matches_meta=matches_meta,
+    )
 
     total_turns = len(events)
     total_matches = len(match_turns_list)
@@ -492,5 +506,47 @@ def generate_match_report(
                     f"{move['hit_level']} | {_format_frame(move['on_block'])} | "
                     f"{_format_frame(move['on_hit'])} | {_extract_special_remarks(move)} |"
                 )
+
+    lines.extend(["", "## 6. 기술 사용 빈도 TOP & 미등록 move_id", ""])
+    lines.append(
+        f"- **총 유효 기술 발동:** {usage['total_activations']}회 "
+        f"(등록 {usage['known_activation_count']}회 / 미등록 {usage['unknown_activation_count']}회)"
+    )
+    if usage["known_moves"]:
+        lines.extend(
+            [
+                "",
+                "| 순위 | 커맨드 | 기술명 | 출처 | 사용 | 비중(%) | 적중/가드/헛침/피격 | 평균 ΔHP | 유리/불리 |",
+                "|---:|---|---|---|---:|---:|---|---:|---|",
+            ]
+        )
+        for rank, item in enumerate(usage["known_moves"][:10], start=1):
+            src_label = "사용자 매핑" if item["mapping_source"] == "custom" else "레오 DB"
+            outcome_summary = (
+                f"{item['hit_count']}/{item['block_count']}/"
+                f"{item['whiff_count']}/{item['punished_count']}"
+            )
+            adv_ratio = f"{item['in_advantage_count']}/{item['in_disadvantage_count']}"
+            lines.append(
+                f"| {rank} | `{item['command']}` | {item['name']} | {src_label} | "
+                f"{item['count']} | {item['share_pct']:.1f}% | {outcome_summary} | "
+                f"{item['avg_net_damage']:+.1f} | {adv_ratio} |"
+            )
+    else:
+        lines.append("- 집계된 등록 기술 발동 기록이 없습니다.")
+
+    if usage["unknown_moves"]:
+        lines.append("")
+        lines.append("- **미등록 move_id 감지 목록 (매핑 필요):**")
+        for unk in usage["unknown_moves"]:
+            samples = ", ".join(
+                f"{s['match_id']}#F{s['frame']}" for s in unk["sample_frames"][:3]
+            )
+            lines.append(
+                f"  - `move_id={unk['move_id']}`: {unk['count']}회 ({unk['share_pct']:.1f}%) "
+                f"| 매치 {', '.join(unk['match_ids']) or '-'} | 샘플 {samples or '-'}"
+            )
+    else:
+        lines.append("- 미등록 `move_id`가 감지되지 않았습니다.")
 
     return "\n".join(lines)

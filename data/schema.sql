@@ -78,3 +78,11 @@ CREATE TABLE IF NOT EXISTS move_evasion_notes (
 
 CREATE INDEX IF NOT EXISTS idx_evasion_notes_char
     ON move_evasion_notes(char_slug);
+
+CREATE TABLE IF NOT EXISTS custom_move_mappings (
+    move_id INTEGER PRIMARY KEY,
+    command TEXT NOT NULL,
+    name TEXT DEFAULT '',
+    note TEXT DEFAULT '',
+    updated_at TEXT NOT NULL
+);

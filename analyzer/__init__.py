@@ -31,12 +31,14 @@ from analyzer.report_generator import (
     generate_match_report,
     generate_static_leo_cheatsheet,
 )
+from analyzer.usage_profiler import analyze_move_usage
 
 __all__ = [
     "CHAR_DEFAULT_SIDESTEP",
     "SUCCESS_OUTCOMES",
     "analyze_adaptation",
     "analyze_matchups",
+    "analyze_move_usage",
     "audit_reasoning",
     "build_matchup_prep",
     "calculate_advantage_ev",
