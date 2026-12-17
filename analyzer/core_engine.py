@@ -71,8 +71,11 @@ def evaluate_punish_opportunities(
     borderline_misses: list[dict[str, Any]] = []
     pushback_safe: list[dict[str, Any]] = []
 
+    unique_moves = list(
+        {int(m.get("move_id", idx)): m for idx, m in enumerate(moves_map.values())}.values()
+    )
     sorted_moves = sorted(
-        moves_map.values(),
+        unique_moves,
         key=lambda m: (int(m.get("startup", 999)), int(m.get("move_id", 0))),
     )
 

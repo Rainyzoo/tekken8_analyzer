@@ -1429,7 +1429,54 @@ def main(argv: list[str] | None = None) -> int:
     probe_parser.add_argument(
         "--debug",
         action="store_true",
-        help="Print a 1-time pointer-chain dereference trace and exact failure step before probing",
+        help="Print a 1-time pointer-chain dereference trace and include startup/atk_type/state fields",
+    )
+    probe_parser.add_argument(
+        "--raw",
+        action="store_true",
+        help="Disable non-attack motion and <=2F input-buffer filtering to inspect all raw move_id transitions",
+    )
+
+    from parser.move_classifier import DEFAULT_GAME_MOVE_IDS_PATH
+
+    calibrate_parser = subparsers.add_parser(
+        "calibrate-leo",
+        help="Interactively capture Tekken 8 internal move_ids for Leo's 25 core moves in Practice Mode",
+    )
+    calibrate_parser.add_argument(
+        "--offsets",
+        default=str(DEFAULT_OFFSETS_PATH),
+        help=f"Path to memory_offsets.ini (default: {DEFAULT_OFFSETS_PATH})",
+    )
+    calibrate_parser.add_argument(
+        "--output",
+        default=str(DEFAULT_GAME_MOVE_IDS_PATH),
+        help=f"Path to leo_game_move_ids.json output file (default: {DEFAULT_GAME_MOVE_IDS_PATH})",
+    )
+    calibrate_parser.add_argument(
+        "--only",
+        default=None,
+        help="Calibrate a single specific Leo command only (e.g. --only df+1)",
+    )
+    calibrate_parser.add_argument(
+        "--missing-only",
+        action="store_true",
+        help="Only prompt for Leo moves that are not yet mapped in the output JSON",
+    )
+    calibrate_parser.add_argument(
+        "--moves-path",
+        default=str(DEFAULT_MOVES_PATH),
+        help="Path to leo_moves.json",
+    )
+    calibrate_parser.add_argument(
+        "--patch",
+        default=None,
+        help="Optional patch tag to store in leo_game_move_ids.json (default: existing patch or 3.03.06)",
+    )
+    calibrate_parser.add_argument(
+        "--raw",
+        action="store_true",
+        help="Disable non-attack and <=2F input-buffer filtering during calibration capture",
     )
 
     find_offsets_parser = subparsers.add_parser(
@@ -1569,6 +1616,17 @@ def main(argv: list[str] | None = None) -> int:
             max_seconds=args.max_seconds,
             moves_path=args.moves_path,
             debug=args.debug,
+            raw=args.raw,
+        )
+    elif args.command == "calibrate-leo":
+        return run_calibrate_leo(
+            offsets_path=args.offsets,
+            output_path=args.output,
+            only_command=args.only,
+            missing_only=args.missing_only,
+            moves_path=args.moves_path,
+            patch_tag=args.patch,
+            raw=args.raw,
         )
     elif args.command == "find-offsets":
         return run_find_offsets(
@@ -1600,6 +1658,7 @@ def run_probe(
     max_seconds: float | None = None,
     moves_path: str | Path = DEFAULT_MOVES_PATH,
     debug: bool = False,
+    raw: bool = False,
 ) -> int:
     """Attach read-only to Tekken 8 and stream move_id transitions until Ctrl+C."""
     from collector.memory_reader import Tekken8MemoryReader
@@ -1619,10 +1678,11 @@ def run_probe(
         with closing(init_db(db_path)) as conn:
             custom_mappings = get_custom_move_mappings(conn)
 
-    reader = Tekken8MemoryReader(offsets)
+    reader = Tekken8MemoryReader(offsets, warn_fn=print)
+    mode_label = "RAW 원시 모드" if raw else "공격 필터링 모드 (비공격/<=2F 선입력 제외)"
     print(
         f"[probe] '{offsets.process_name}' 읽기 전용 연결 시도 중... "
-        f"(오프셋: {offsets_path}, 패치: {offsets.patch_hint}, 주기: {interval:.3f}s)"
+        f"(오프셋: {offsets_path}, 패치: {offsets.patch_hint}, 주기: {interval:.3f}s, {mode_label})"
     )
     with reader:
         print(
@@ -1664,6 +1724,52 @@ def run_probe(
             custom_mappings=custom_mappings,
             interval=interval,
             max_seconds=max_seconds,
+            raw=raw,
+            debug=debug,
+        )
+    return 0
+
+
+def run_calibrate_leo(
+    *,
+    offsets_path: str | Path,
+    output_path: str | Path,
+    only_command: str | None = None,
+    missing_only: bool = False,
+    moves_path: str | Path = DEFAULT_MOVES_PATH,
+    patch_tag: str | None = None,
+    raw: bool = False,
+    backend: Any = None,
+) -> int:
+    """Attach read-only to Tekken 8 Practice Mode and calibrate Leo's 25 core move_ids."""
+    from collector.calibrator import run_calibration_session
+    from collector.memory_reader import Tekken8MemoryReader
+    from collector.offsets import load_memory_offsets
+
+    offsets = load_memory_offsets(offsets_path)
+    leo_moves = load_moves(moves_path)
+    reader = Tekken8MemoryReader(offsets, backend=backend, warn_fn=print)
+
+    print(
+        f"[calibrate-leo] '{offsets.process_name}' 읽기 전용 연결 시도 중... "
+        f"(오프셋: {offsets_path}, 출력: {output_path})"
+    )
+    with reader:
+        print(
+            f"[calibrate-leo] 연결 성공! 모듈 베이스=0x{reader.backend.get_module_base():X}. "
+            "연습 모드(1P 레오)에서 안내되는 기술을 1회씩 입력하세요."
+        )
+        _pe_meta, pe_warning = reader.check_binary_version()
+        if pe_warning:
+            print(pe_warning)
+        run_calibration_session(
+            reader,
+            leo_moves=leo_moves,
+            output_path=output_path,
+            only_command=only_command,
+            missing_only=missing_only,
+            patch_tag=patch_tag,
+            raw=raw,
         )
     return 0
 
@@ -1798,7 +1904,7 @@ def run_record(
         offsets = load_memory_offsets(target_offsets)
 
     leo_moves = load_moves(moves_path)
-    reader = Tekken8MemoryReader(offsets)
+    reader = Tekken8MemoryReader(offsets, warn_fn=print)
     print(
         f"[record] '{offsets.process_name}' 읽기 전용 녹화 시작 "
         f"(DB: {db_path}, 오프셋: {target_offsets}, 종료: Ctrl+C)"

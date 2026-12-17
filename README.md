@@ -11,7 +11,9 @@ tekken8_analyzer/
 │   ├── schema.sql                  # SQLite3 테이블 및 제약 조건 정의 (matches, raw_frames, turn_events, online_matches, move_evasion_notes)
 │   ├── leo_tactical_overrides.json # 비정형 전술 속성(자세/딜캐 가능 여부/CW·CCW 추적·약점, 난이도) 오버라이드
 │   ├── leo_moves.json              # Wavu Wiki/TekkenDocs 원천 데이터와 전술 속성이 병합된 레오 DB (25종)
-│   └── leo_moves_meta.json         # 프레임 데이터 동기화 소스 URL, 패치 버전, 동기화 시각 메타데이터
+│   ├── leo_moves_meta.json         # 프레임 데이터 동기화 소스 URL, 패치 버전, 동기화 시각 메타데이터
+│   ├── leo_game_move_ids.json      # 연습 모드 실측 Tekken 8 내부 move_id 매핑 (sync_frame_data.py로 덮어쓰지 않음)
+│   └── memory_offsets.ini          # T8-FrameOfDestruction 기반 Tekken 8 읽기 전용 메모리 오프셋
 ├── db/
 │   ├── __init__.py
 │   └── database.py                 # SQLite3 초기화(init_db), 리플레이·온라인 전적 및 실측 SS/SW 태깅 CRUD 헬퍼
@@ -42,9 +44,10 @@ tekken8_analyzer/
 ├── collector/
 │   ├── __init__.py
 │   ├── offsets.py                  # memory_offsets.ini 16진수 파싱, GitHub 동기화, .bak 백업 갱신
-│   ├── memory_reader.py            # Windows ReadProcessMemory 읽기 전용 리더, PE 버전 체크, 포인터 체인 진단
+│   ├── memory_reader.py            # Windows ReadProcessMemory 읽기 전용 리더, PE 버전 체크, 포인터 체인 진단, opponent_side 안전 검증
 │   ├── offset_finder.py            # 패치 대응 읽기 전용 오프셋 자동 탐색기 (AoB .text 스캔 + 라이브 링버퍼 스캔)
-│   └── recorder.py                 # 실시간 move_id 프로브, 포인터 진단 포매터, 60Hz SQLite 녹화기
+│   ├── calibrator.py               # 연습 모드 레오 25종 주력기 대화형 move_id 캘리브레이터 (비공격/<=2F 버퍼 필터링)
+│   └── recorder.py                 # 실시간 move_id 프로브(--raw/--debug), 포인터 진단 포매터, 60Hz SQLite 녹화기
 ├── scripts/
 │   ├── __init__.py
 │   └── sync_frame_data.py          # Wavu Wiki(Cargo API tracksLeft/Right·damage 연동) / TekkenDocs 프레임 데이터 동기화
@@ -60,8 +63,9 @@ tekken8_analyzer/
 │   ├── test_phase4c.py             # Phase 4-C ws+1+2, 프레임 풀이, SS/SW 파싱, 실측 태깅 DB/API 테스트
 │   ├── test_phase4d.py             # Phase 4-D 기술 사용 빈도 프로파일러, 미등록 move_id 매핑 및 UI 필터 테스트
 │   ├── test_phase5a_probe.py       # Phase 5-A 읽기 전용 메모리 프로브 및 리플레이 녹화기 테스트
-│   └── test_phase5b_offset_finder.py # Phase 5-B PE 버전 불일치 감지 및 읽기 전용 오프셋 탐색기 테스트
-├── cli.py                          # 치트시트, 데모, sync-wank, matchups, prep, ui, probe, find-offsets, record CLI
+│   ├── test_phase5b_offset_finder.py # Phase 5-B PE 버전 불일치 감지 및 읽기 전용 오프셋 탐색기 테스트
+│   └── test_phase5c_calibration.py # Phase 5-C 레오 move_id 캘리브레이션, 비공격/1-2F 노이즈 필터, opponent_side 안전 검증 테스트
+├── cli.py                          # 치트시트, 데모, sync-wank, matchups, prep, ui, probe, calibrate-leo, find-offsets, record CLI
 └── README.md
 ```
 
@@ -106,8 +110,11 @@ python3 cli.py ui --db /tmp/tekken8.db --fight-id 3NJA-AGe2-fn68
 # 브라우저 자동 열기 없이 지정 포트로 실행
 python3 cli.py ui --host 127.0.0.1 --port 8765 --db data/tekken8.db --no-open
 
-# [Windows PC 전용] 읽기 전용 메모리 실시간 프로브 (PE 버전 자동 검증, --debug로 포인터 체인 단계별 진단)
+# [Windows PC 전용] 읽기 전용 메모리 실시간 프로브 (기본: 비공격/<=2F 버퍼 필터링, --raw로 전체 원시 ID 확인, --debug로 체인/프레임 속성 출력)
 py cli.py probe --offsets data/memory_offsets.ini --db data/tekken8.db --debug
+
+# [Windows PC 전용] 연습 모드(1P 레오)에서 25종 주력기 실제 move_id 대화형 캘리브레이션 (--missing-only / --only df+1 지원)
+py cli.py calibrate-leo --offsets data/memory_offsets.ini --output data/leo_game_move_ids.json --missing-only
 
 # [Windows PC 전용] 패치 후 연습 모드 상태에서 읽기 전용 오프셋 자동 탐색 및 .bak 백업 후 INI 갱신
 py cli.py find-offsets --offsets data/memory_offsets.ini --radius-mb 16 --write

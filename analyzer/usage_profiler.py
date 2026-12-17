@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from pathlib import Path
 from typing import Any
 
+from parser.move_classifier import DEFAULT_GAME_MOVE_IDS_PATH, build_moves_map
 from parser.turn_extractor import (
     FLAG_ATTACK,
     FLAG_BLOCKSTUN,
@@ -14,6 +16,9 @@ from parser.turn_extractor import (
     FLAG_STEP_CW,
     is_hitstop_frame,
 )
+
+UNIVERSAL_IDLE_MOVE_IDS = frozenset({0, 32769, 32770})
+NON_ATTACK_TYPES = frozenset({0, 12582912})
 
 NON_ATTACK_STATES = {
     "idle",
@@ -45,6 +50,7 @@ PUNISHED_OUTCOMES = {
 
 def _normalize_leo_moves(
     leo_moves: list[dict[str, Any]] | dict[int, dict[str, Any]] | None,
+    game_move_ids_path: str | Path | None = DEFAULT_GAME_MOVE_IDS_PATH,
 ) -> dict[int, dict[str, Any]]:
     if not leo_moves:
         return {}
@@ -52,14 +58,15 @@ def _normalize_leo_moves(
         result: dict[int, dict[str, Any]] = {}
         for k, v in leo_moves.items():
             if isinstance(v, dict):
-                mid = int(v.get("move_id") if v.get("move_id") is not None else k)
-                result[mid] = v
+                key_id = int(k)
+                result[key_id] = v
+                if v.get("move_id") is not None:
+                    canon_id = int(v["move_id"])
+                    if canon_id not in result:
+                        result[canon_id] = v
         return result
-    result = {}
-    for move in leo_moves:
-        if isinstance(move, dict) and move.get("move_id") is not None:
-            result[int(move["move_id"])] = move
-    return result
+    valid_list = [m for m in leo_moves if isinstance(m, dict) and m.get("move_id") is not None]
+    return build_moves_map(valid_list, game_move_ids_path=game_move_ids_path)
 
 
 def _normalize_custom_mappings(
@@ -161,7 +168,7 @@ def _is_valid_attack_frame(frame: dict[str, Any]) -> int | None:
     if mid_raw is None:
         return None
     mid = int(mid_raw)
-    if mid <= 0:
+    if mid <= 0 or mid in UNIVERSAL_IDLE_MOVE_IDS:
         return None
 
     action_state = str(
@@ -177,6 +184,12 @@ def _is_valid_attack_frame(frame: dict[str, Any]) -> int | None:
     if flags != 0 and (flags & FLAG_ATTACK) == 0 and (flags & NON_ATTACK_MASK) != 0:
         return None
 
+    if "p1_attack_startup" in frame or "p1_attack_type" in frame:
+        startup = int(frame.get("p1_attack_startup") or 0)
+        atk_type = int(frame.get("p1_attack_type") or 0)
+        if startup <= 0 and atk_type in NON_ATTACK_TYPES:
+            return None
+
     return mid
 
 
@@ -187,9 +200,12 @@ def analyze_move_usage(
     custom_mappings: dict[int, dict[str, Any]] | list[dict[str, Any]] | None = None,
     opponent_filter: str | None = None,
     matches_meta: dict[str, str] | list[dict[str, Any]] | None = None,
+    *,
+    min_hold_frames: int = 3,
+    game_move_ids_path: str | Path | None = DEFAULT_GAME_MOVE_IDS_PATH,
 ) -> dict[str, Any]:
     """Aggregate Leo move activations, turn efficiency, opponent splits, and unknown move_ids."""
-    leo_map = _normalize_leo_moves(leo_moves)
+    leo_map = _normalize_leo_moves(leo_moves, game_move_ids_path=game_move_ids_path)
     custom_map = _normalize_custom_mappings(custom_mappings)
     match_opps = _normalize_matches_meta(matches_meta, raw_frames, turns)
 
@@ -216,6 +232,22 @@ def analyze_move_usage(
     move_sample_frames: dict[int, list[dict[str, Any]]] = defaultdict(list)
     opp_move_counts: dict[str, dict[int, int]] = defaultdict(lambda: defaultdict(int))
 
+    def _commit_activation(
+        mid: int, match_id: str, round_num: int, frame_num: int, opp_label: str
+    ) -> None:
+        activation_counts[mid] += 1
+        if match_id:
+            move_match_ids[mid].add(match_id)
+        if len(move_sample_frames[mid]) < 5:
+            move_sample_frames[mid].append(
+                {
+                    "match_id": match_id,
+                    "round_number": round_num,
+                    "frame": frame_num,
+                }
+            )
+        opp_move_counts[opp_label][mid] += 1
+
     if raw_frames is not None:
         filtered_frames = [f for f in raw_frames if _matches_opp(f)]
         sorted_frames = sorted(filtered_frames, key=_frame_sort_key)
@@ -230,7 +262,9 @@ def analyze_move_usage(
             deduped_frames.append(frame)
 
         prev_kept_by_stream: dict[tuple[str, int], dict[str, Any]] = {}
-        prev_active_by_stream: dict[tuple[str, int], int | None] = {}
+        # Active segment per (match_id, round_num): (move_id, start_frame, opp_label)
+        active_seg_by_stream: dict[tuple[str, int], tuple[int, int, str] | None] = {}
+        hold_threshold = max(1, int(min_hold_frames))
 
         for frame in deduped_frames:
             match_id, round_num, frame_num = _frame_sort_key(frame)
@@ -244,26 +278,34 @@ def analyze_move_usage(
 
             prev_kept_by_stream[stream_key] = frame
             mid = _is_valid_attack_frame(frame)
-            prev_active = prev_active_by_stream.get(stream_key)
+            active_seg = active_seg_by_stream.get(stream_key)
 
             if mid is not None:
-                if mid != prev_active:
-                    activation_counts[mid] += 1
-                    if match_id:
-                        move_match_ids[mid].add(match_id)
-                    if len(move_sample_frames[mid]) < 5:
-                        move_sample_frames[mid].append(
-                            {
-                                "match_id": match_id,
-                                "round_number": round_num,
-                                "frame": frame_num,
-                            }
+                opp_label = _resolve_row_opponent(frame, match_opps) or "Unknown"
+                if active_seg is None:
+                    active_seg_by_stream[stream_key] = (mid, frame_num, opp_label)
+                elif active_seg[0] != mid:
+                    prev_mid, prev_start, prev_opp = active_seg
+                    span = frame_num - prev_start
+                    # Discard <= (min_hold_frames - 1)F direct attack->attack input buffer (e.g. 1F 1796 -> 1843)
+                    if span <= 0 or span >= hold_threshold:
+                        _commit_activation(
+                            prev_mid, match_id, round_num, prev_start, prev_opp
                         )
-                    opp_label = _resolve_row_opponent(frame, match_opps) or "Unknown"
-                    opp_move_counts[opp_label][mid] += 1
-                prev_active_by_stream[stream_key] = mid
+                    active_seg_by_stream[stream_key] = (mid, frame_num, opp_label)
             else:
-                prev_active_by_stream[stream_key] = None
+                if active_seg is not None:
+                    prev_mid, prev_start, prev_opp = active_seg
+                    _commit_activation(
+                        prev_mid, match_id, round_num, prev_start, prev_opp
+                    )
+                    active_seg_by_stream[stream_key] = None
+
+        # Flush any trailing active segment at end of each stream
+        for (match_id, round_num), active_seg in active_seg_by_stream.items():
+            if active_seg is not None:
+                prev_mid, prev_start, prev_opp = active_seg
+                _commit_activation(prev_mid, match_id, round_num, prev_start, prev_opp)
     else:
         for turn in turns or ():
             if not _matches_opp(turn):

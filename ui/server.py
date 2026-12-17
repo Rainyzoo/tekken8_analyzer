@@ -720,7 +720,9 @@ class UIAppState:
         opponent_filter: str | None = None,
     ) -> dict[str, Any]:
         moves = load_moves(self.moves_path)
-        moves_map = build_moves_map(moves)
+        sibling_game_ids = Path(self.moves_path).with_name("leo_game_move_ids.json")
+        game_ids_path = sibling_game_ids if sibling_game_ids.is_file() else None
+        moves_map = build_moves_map(moves, game_move_ids_path=game_ids_path)
         is_demo, all_raw_frames, events, grouped_matches, matches_meta = (
             self._load_replay_dataset(demo=demo, moves_map=moves_map)
         )
@@ -728,7 +730,7 @@ class UIAppState:
         move_usage = analyze_move_usage(
             all_raw_frames,
             events,
-            moves,
+            moves_map,
             custom_mappings=custom_mappings,
             opponent_filter=opponent_filter,
             matches_meta=matches_meta,
@@ -880,7 +882,9 @@ class UIAppState:
         opponent_filter: str | None = None,
     ) -> dict[str, Any]:
         moves = load_moves(self.moves_path)
-        moves_map = build_moves_map(moves)
+        sibling_game_ids = Path(self.moves_path).with_name("leo_game_move_ids.json")
+        game_ids_path = sibling_game_ids if sibling_game_ids.is_file() else None
+        moves_map = build_moves_map(moves, game_move_ids_path=game_ids_path)
         is_demo, all_raw_frames, events, _grouped, matches_meta = (
             self._load_replay_dataset(demo=demo, moves_map=moves_map)
         )
@@ -888,7 +892,7 @@ class UIAppState:
         move_usage = analyze_move_usage(
             all_raw_frames,
             events,
-            moves,
+            moves_map,
             custom_mappings=custom_mappings,
             opponent_filter=opponent_filter,
             matches_meta=matches_meta,

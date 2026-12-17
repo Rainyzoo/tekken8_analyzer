@@ -9,10 +9,11 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 import ctypes
 from dataclasses import dataclass
+import logging
 import math
 import struct
 import sys
-from typing import Any
+from typing import Any, Callable
 
 from collector.offsets import DEFAULT_PROCESS_NAME, MemoryOffsets
 from parser.turn_extractor import (
@@ -27,6 +28,8 @@ from parser.turn_extractor import (
     FLAG_STEP_CW,
 )
 
+logger = logging.getLogger(__name__)
+
 # Standardized dictionary payload returned by Tekken8MemoryReader.read_frame()
 FrameSnapshot = dict[str, Any]
 
@@ -38,8 +41,21 @@ TH32CS_SNAPPROCESS = 0x00000002
 TH32CS_SNAPMODULE = 0x00000008
 TH32CS_SNAPMODULE32 = 0x00000010
 
+MIN_VALID_USER_POINTER = 0x10000
 MAX_VALID_POINTER = 0x00007FFFFFFFFFFF
 DEFAULT_MAX_HP = 180
+
+
+def is_valid_user_pointer(addr: int | None, *, require_aligned: bool = True) -> bool:
+    """Return True if addr is a plausible canonical 64-bit Windows user-space pointer."""
+    if addr is None:
+        return False
+    val = int(addr)
+    if val < MIN_VALID_USER_POINTER or val > MAX_VALID_POINTER:
+        return False
+    if require_aligned and (val & 0x7) != 0:
+        return False
+    return True
 
 # MoveInfoEnums::CharacterCodes from T8-FrameOfDestruction
 CHARACTER_ID_MAP: dict[int, str] = {
@@ -818,6 +834,33 @@ def _unpack_f32_vec3_from_block(
     return (x, y, z)
 
 
+def is_attack_frame(snapshot: FrameSnapshot, *, player: str = "p1") -> bool:
+    """Return True when the snapshot represents a real attack frame (filtering idle/non-attack transitions)."""
+    move_id = int(snapshot.get(f"{player}_move_id") or 0)
+    if move_id <= 0 or move_id in UNIVERSAL_IDLE_MOVE_IDS:
+        return False
+
+    flags = int(snapshot.get(f"{player}_state_flags") or 0)
+    non_attack_mask = (
+        FLAG_GUARD | FLAG_BLOCKSTUN | FLAG_HITSTUN | FLAG_STEP_CW | FLAG_STEP_CCW
+    )
+    if flags != 0 and (flags & FLAG_ATTACK) == 0 and (flags & non_attack_mask) != 0:
+        return False
+
+    startup_key = f"{player}_attack_startup"
+    type_key = f"{player}_attack_type"
+    if startup_key in snapshot or type_key in snapshot:
+        startup = int(snapshot.get(startup_key) or 0)
+        atk_type = int(snapshot.get(type_key) or 0)
+        if startup <= 0 and atk_type in _ATTACK_TYPE_NON_ATTACK:
+            return False
+        return True
+
+    if flags != 0:
+        return bool(flags & FLAG_ATTACK)
+    return True
+
+
 class Tekken8MemoryReader:
     """High-level read-only reader handling pointer chains, 32-slot rollback ring buffer, and decoding."""
 
@@ -825,6 +868,7 @@ class Tekken8MemoryReader:
         self,
         offsets: MemoryOffsets,
         backend: MemoryBackend | None = None,
+        warn_fn: Callable[[str], None] | None = None,
     ) -> None:
         self.offsets = offsets
         self.backend: MemoryBackend = (
@@ -832,6 +876,18 @@ class Tekken8MemoryReader:
             if backend is not None
             else WindowsProcessMemoryBackend(offsets.process_name)
         )
+        self._warn_fn = warn_fn
+        self._opponent_side_warned = False
+        self.last_opponent_side_warning: str | None = None
+
+    def _warn_opponent_side_once(self, message: str) -> None:
+        if self._opponent_side_warned:
+            return
+        self._opponent_side_warned = True
+        self.last_opponent_side_warning = message
+        logger.warning(message)
+        if self._warn_fn is not None:
+            self._warn_fn(message)
 
     def attach(self) -> None:
         self.backend.attach()
@@ -982,6 +1038,20 @@ class Tekken8MemoryReader:
                 )
                 return steps
 
+            if not is_valid_user_pointer(val, require_aligned=True):
+                steps.append(
+                    {
+                        "step": idx,
+                        "base_addr": addr,
+                        "offset": off_int,
+                        "read_addr": read_addr,
+                        "value": val,
+                        "ok": False,
+                        "error": "invalid_user_pointer",
+                    }
+                )
+                return steps
+
             steps.append(
                 {
                     "step": idx,
@@ -998,25 +1068,45 @@ class Tekken8MemoryReader:
         return steps
 
     def _read_is_player_one(self) -> bool:
-        """Check NonPlayerDataAddresses.opponent_side; defaults to True when unavailable."""
+        """Check NonPlayerDataAddresses.opponent_side with strict pointer validation; defaults safely to True (P1=left)."""
         chain = self.offsets.opponent_side_chain
         if not chain:
             return True
+        base = self.backend.get_module_base()
+        if base <= 0:
+            return True
+
         if len(chain) == 1:
-            base = self.backend.get_module_base()
-            val = self.backend.read_i32(base + chain[0]) if base > 0 else None
+            val = self.backend.read_i32(base + chain[0])
         else:
-            parent_ptr = self.resolve_pointer_chain(chain[:-1])
-            if parent_ptr is None or parent_ptr == 0:
-                return True
-            val = self.backend.read_i32(parent_ptr + chain[-1])
-        if val is None:
+            addr = base
+            for step_idx, offset in enumerate(chain[:-1]):
+                target = addr + int(offset)
+                if target <= 0 or target > MAX_VALID_POINTER:
+                    self._warn_opponent_side_once(
+                        f"[경고] opponent_side 포인터 체인 step {step_idx} 주소(0x{target:X})가 비정상입니다. "
+                        "P1/P2 스왑 없이 기본값(opponent_side=1, P1=왼쪽)을 사용합니다."
+                    )
+                    return True
+                next_ptr = self.backend.read_u64(target)
+                if not is_valid_user_pointer(next_ptr, require_aligned=True):
+                    ptr_repr = f"0x{next_ptr:X}" if next_ptr is not None else "READ_FAIL"
+                    self._warn_opponent_side_once(
+                        f"[경고] opponent_side 1단계 포인터 값({ptr_repr})이 유효한 64비트 사용자 공간 주소가 아닙니다. "
+                        "P1/P2 스왑 없이 기본값(opponent_side=1, P1=왼쪽)을 사용합니다."
+                    )
+                    return True
+                addr = int(next_ptr)  # type: ignore[arg-type]
+
+            val = self.backend.read_i32(addr + int(chain[-1]))
+
+        if val is None or val not in (0, 1):
+            self._warn_opponent_side_once(
+                f"[경고] opponent_side 최종 값({val})이 0/1이 아닙니다. "
+                "P1/P2 스왑 없이 기본값(opponent_side=1, P1=왼쪽)을 사용합니다."
+            )
             return True
-        if val == 0:
-            return False
-        if val == 1:
-            return True
-        return True
+        return val == 1
 
     def _select_latest_slot(
         self, player_data_base: int

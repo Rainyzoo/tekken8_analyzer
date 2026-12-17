@@ -173,9 +173,12 @@ def recommend_counter_adjustment(
             ),
         }
 
-    practical = filter_practical_moves(list(moves_map.values()), max_difficulty=3)
+    unique_moves = list(
+        {int(m.get("move_id", idx)): m for idx, m in enumerate(moves_map.values())}.values()
+    )
+    practical = filter_practical_moves(unique_moves, max_difficulty=3)
     if not practical:
-        practical = list(moves_map.values())
+        practical = unique_moves
 
     if dominant_key == "step_cw":
         strategy = "anti_step_cw"

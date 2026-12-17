@@ -15,6 +15,7 @@ from collector.memory_reader import (
     UNIVERSAL_IDLE_MOVE_IDS,
     FrameSnapshot,
     Tekken8MemoryReader,
+    is_attack_frame,
     snapshot_to_raw_frame,
 )
 from db.database import (
@@ -23,18 +24,19 @@ from db.database import (
     insert_match,
     insert_turn_event,
 )
-from parser.move_classifier import build_moves_map
+from parser.move_classifier import DEFAULT_GAME_MOVE_IDS_PATH, build_moves_map
 from parser.turn_extractor import extract_turns
 
 
 def _normalize_moves_map(
     leo_moves: list[dict[str, Any]] | dict[int, dict[str, Any]] | None,
+    game_move_ids_path: str | Path | None = DEFAULT_GAME_MOVE_IDS_PATH,
 ) -> dict[int, dict[str, Any]]:
     if not leo_moves:
         return {}
     if isinstance(leo_moves, dict):
         return {int(k): v for k, v in leo_moves.items()}
-    return build_moves_map(leo_moves)
+    return build_moves_map(leo_moves, game_move_ids_path=game_move_ids_path)
 
 
 def _normalize_custom_map(
@@ -77,6 +79,8 @@ def format_probe_line(
     snapshot: FrameSnapshot,
     leo_moves_map: dict[int, dict[str, Any]],
     custom_mappings: dict[int, dict[str, Any]] | None = None,
+    *,
+    debug: bool = False,
 ) -> str:
     """Format a single real-time probe stdout line when p1_move_id or p2_move_id changes."""
     fc = int(snapshot["frame_count"])
@@ -95,6 +99,13 @@ def format_probe_line(
         f"P1_rec={p1_rem}/{p1_rec}",
         f"P2_rec={p2_rem}/{p2_rec}",
     ]
+    if debug:
+        p1_startup = int(snapshot.get("p1_attack_startup", 0))
+        p1_atk_type = int(snapshot.get("p1_attack_type", 0))
+        p1_simple = int(snapshot.get("p1_simple_move_state", 0))
+        parts.append(
+            f"startup={p1_startup} atk_type={p1_atk_type} state={p1_simple}"
+        )
     dist = snapshot.get("distance")
     if dist is not None:
         parts.append(f"dist={float(dist):.2f}m")
@@ -229,20 +240,38 @@ def run_probe_loop(
     interval: float = 0.016,
     max_seconds: float | None = None,
     max_iterations: int | None = None,
+    raw: bool = False,
+    debug: bool = False,
+    min_hold_frames: int = 3,
+    game_move_ids_path: str | Path | None = DEFAULT_GAME_MOVE_IDS_PATH,
     output_fn: Callable[[str], None] = print,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
-    """Poll Tekken 8 memory in read-only mode, printing every move_id transition until Ctrl+C."""
-    leo_map = _normalize_moves_map(leo_moves)
+    """Poll Tekken 8 memory in read-only mode, printing move_id transitions until Ctrl+C.
+
+    When raw=False (default), filters out non-attack stance/movement motions and <=2F
+    simultaneous-input buffer transitions (e.g. 1F 1796 -> 1843). Pass raw=True to inspect
+    every unfiltered move_id transition.
+    """
+    leo_map = _normalize_moves_map(leo_moves, game_move_ids_path=game_move_ids_path)
     custom_map = _normalize_custom_map(custom_mappings)
 
     move_counts: Counter[int] = Counter()
     prev_move_pair: tuple[int, int] | None = None
     prev_p1_active: int | None = None
     last_frame_count: int | None = None
+    pending: dict[str, Any] | None = None
+    hold_threshold = max(1, int(min_hold_frames))
     total_polls = 0
     valid_frames = 0
     started = time.monotonic()
+
+    def _emit_pending(entry: dict[str, Any]) -> None:
+        if entry["emitted"]:
+            return
+        move_counts[int(entry["move_id"])] += 1
+        output_fn(format_probe_line(entry["snap"], leo_map, custom_map, debug=debug))
+        entry["emitted"] = True
 
     try:
         while True:
@@ -259,24 +288,56 @@ def run_probe_loop(
                 p1_id = int(snap["p1_move_id"])
                 p2_id = int(snap["p2_move_id"])
 
-                if last_frame_count != fc:
-                    last_frame_count = fc
-                    if p1_id > 0 and p1_id not in UNIVERSAL_IDLE_MOVE_IDS:
-                        if p1_id != prev_p1_active:
-                            move_counts[p1_id] += 1
-                        prev_p1_active = p1_id
-                    else:
-                        prev_p1_active = None
+                if raw:
+                    if last_frame_count != fc:
+                        last_frame_count = fc
+                        if p1_id > 0 and p1_id not in UNIVERSAL_IDLE_MOVE_IDS:
+                            if p1_id != prev_p1_active:
+                                move_counts[p1_id] += 1
+                            prev_p1_active = p1_id
+                        else:
+                            prev_p1_active = None
 
-                pair = (p1_id, p2_id)
-                if pair != prev_move_pair:
-                    output_fn(format_probe_line(snap, leo_map, custom_map))
-                    prev_move_pair = pair
+                    pair = (p1_id, p2_id)
+                    if pair != prev_move_pair:
+                        output_fn(format_probe_line(snap, leo_map, custom_map, debug=debug))
+                        prev_move_pair = pair
+                elif last_frame_count != fc:
+                    last_frame_count = fc
+                    if is_attack_frame(snap, player="p1"):
+                        if pending is None:
+                            pending = {
+                                "move_id": p1_id,
+                                "start_frame": fc,
+                                "snap": snap,
+                                "emitted": False,
+                            }
+                        elif pending["move_id"] == p1_id:
+                            if (fc - int(pending["start_frame"])) >= hold_threshold:
+                                _emit_pending(pending)
+                        else:
+                            span = fc - int(pending["start_frame"])
+                            if span >= hold_threshold:
+                                _emit_pending(pending)
+                            # Else (< min_hold_frames): drop 1-2F input buffer and switch to real move
+                            pending = {
+                                "move_id": p1_id,
+                                "start_frame": fc,
+                                "snap": snap,
+                                "emitted": False,
+                            }
+                    else:
+                        if pending is not None:
+                            _emit_pending(pending)
+                            pending = None
 
             if interval > 0:
                 sleep_fn(interval)
     except KeyboardInterrupt:
         pass
+
+    if not raw and pending is not None:
+        _emit_pending(pending)
 
     summary_text = format_probe_summary(dict(move_counts), leo_map, custom_map)
     output_fn(summary_text)
@@ -336,6 +397,7 @@ class ReplayRecorder:
         match_type: str = "quick",
         version_tag: str = "3.03.02",
         custom_mappings: dict[int, dict[str, Any]] | list[dict[str, Any]] | None = None,
+        game_move_ids_path: str | Path | None = DEFAULT_GAME_MOVE_IDS_PATH,
     ) -> dict[str, Any]:
         """Persist match + deduplicated raw_frames + derived turn_events into SQLite and profile usage."""
         resolved_p1 = (
@@ -348,7 +410,9 @@ class ReplayRecorder:
             if p2_char and str(p2_char).strip()
             else (self.detected_p2_char or "Unknown")
         )
-        moves_map = _normalize_moves_map(leo_moves)
+        moves_map = _normalize_moves_map(
+            leo_moves, game_move_ids_path=game_move_ids_path
+        )
 
         extracted_turns = extract_turns(self.raw_frames, moves_map) if self.raw_frames else []
         audited_turns = audit_reasoning(extracted_turns, moves_map) if extracted_turns else []
@@ -418,9 +482,10 @@ class ReplayRecorder:
         usage = analyze_move_usage(
             self.raw_frames,
             audited_turns,
-            leo_moves,
+            moves_map,
             custom_mappings=loaded_custom,
             matches_meta={self.match_id: resolved_p2},
+            game_move_ids_path=game_move_ids_path,
         )
         return {
             "match_id": self.match_id,
@@ -443,6 +508,7 @@ def run_record_loop(
     interval: float = 0.016,
     max_seconds: float | None = None,
     max_iterations: int | None = None,
+    game_move_ids_path: str | Path | None = DEFAULT_GAME_MOVE_IDS_PATH,
     output_fn: Callable[[str], None] = print,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
@@ -473,6 +539,7 @@ def run_record_loop(
         leo_moves=leo_moves,
         p2_char=p2_char,
         version_tag=version_tag,
+        game_move_ids_path=game_move_ids_path,
     )
     summary_text = format_record_usage_summary(
         match_id=result["match_id"],

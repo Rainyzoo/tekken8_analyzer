@@ -370,18 +370,23 @@ def _check_opponent_side_rva(
     candidate_rva: int,
     inner_chain: tuple[int, ...],
 ) -> bool:
-    """Return True if candidate_rva + inner_chain dereferences to a valid opponent_side (0 or 1)."""
+    """Return True if candidate_rva + inner_chain dereferences through valid aligned 64-bit pointers to 0 or 1."""
     base = backend.get_module_base()
-    if base <= 0:
+    if base <= 0 or candidate_rva <= 0:
         return False
     if not inner_chain:
         val = backend.read_i32(base + int(candidate_rva))
         return val in (0, 1)
     first_ptr = backend.read_u64(base + int(candidate_rva))
-    if first_ptr is None or first_ptr < MIN_VALID_HEAP_POINTER or first_ptr > MAX_VALID_POINTER:
+    if (
+        first_ptr is None
+        or first_ptr < MIN_VALID_HEAP_POINTER
+        or first_ptr > MAX_VALID_POINTER
+        or (first_ptr & 0x7) != 0
+    ):
         return False
     parent = _follow_inner_chain(backend, first_ptr, inner_chain[:-1])
-    if parent is None:
+    if parent is None or (parent & 0x7) != 0:
         return False
     val = backend.read_i32(parent + int(inner_chain[-1]))
     return val in (0, 1)
@@ -472,29 +477,70 @@ def _resolve_opponent_side_after_hit(
     new_player_rva: int,
     logs: list[str],
 ) -> tuple[int | None, tuple[int, ...]]:
-    """Try to keep or shift opponent_side RVA using the same patch delta."""
+    """Check shifted opponent_side RVA (+delta and nearby +-64KB) for valid 64-bit pointer + 0/1 value."""
     opp_chain = offsets.opponent_side_chain
     if not opp_chain:
         return None, ()
     old_opp_rva = int(opp_chain[0])
     inner = tuple(opp_chain[1:])
+    base = backend.get_module_base()
 
-    # If player_data RVA shifted, try the same delta first (common in small patches)
     delta = int(new_player_rva) - int(old_player_rva)
     if delta != 0:
         shifted_rva = old_opp_rva + delta
+        delta_str = f"{'+' if delta >= 0 else '-'}0x{abs(delta):x}"
         if shifted_rva > 0 and _check_opponent_side_rva(backend, shifted_rva, inner):
             logs.append(
-                f"[opponent_side] 동일 델타(+0x{delta:x}) 적용 RVA 0x{shifted_rva:x} 검증 통과 (0/1 값 확인)"
+                f"[opponent_side] 동일 델타({delta_str}) 적용 RVA 0x{shifted_rva:x} 검증 통과 "
+                "(유효 64비트 포인터 및 +0x4=0/1 확인)"
             )
             return shifted_rva, (shifted_rva,) + inner
 
+        # Nearby +-64KB scan around shifted_rva if exact delta missed by a few bytes/pages
+        near_radius = 64 * 1024
+        scan_start = max(0x1000, shifted_rva - near_radius) & ~0x7
+        scan_end = shifted_rva + near_radius
+        nearby_hits: list[int] = []
+        for chunk_addr, chunk_data in backend.iter_readable_chunks(
+            base + scan_start, scan_end - scan_start, chunk_size=near_radius * 2
+        ):
+            chunk_rva = chunk_addr - base
+            align_pad = (-chunk_rva) & 0x7
+            usable = ((len(chunk_data) - align_pad) // 8) * 8
+            if usable < 8:
+                continue
+            mv = memoryview(chunk_data)[align_pad : align_pad + usable]
+            for idx, (ptr_val,) in enumerate(struct.iter_unpack("<Q", mv)):
+                if (
+                    ptr_val < MIN_VALID_HEAP_POINTER
+                    or ptr_val > MAX_VALID_POINTER
+                    or (ptr_val & 0x7) != 0
+                ):
+                    continue
+                cand_rva = chunk_rva + align_pad + idx * 8
+                if cand_rva == shifted_rva:
+                    continue
+                if _check_opponent_side_rva(backend, cand_rva, inner):
+                    nearby_hits.append(cand_rva)
+                    if len(nearby_hits) > 3:
+                        break
+            if len(nearby_hits) > 3:
+                break
+
+        if len(nearby_hits) == 1:
+            best_rva = nearby_hits[0]
+            logs.append(
+                f"[opponent_side] 델타 근방(±64KB) 유일 후보 RVA 0x{best_rva:x} 검증 통과 "
+                "(유효 64비트 포인터 및 +0x4=0/1 확인)"
+            )
+            return best_rva, (best_rva,) + inner
+
     if _check_opponent_side_rva(backend, old_opp_rva, inner):
-        logs.append(f"[opponent_side] 기존 RVA 0x{old_opp_rva:x} 유지 (0/1 값 확인)")
+        logs.append(f"[opponent_side] 기존 RVA 0x{old_opp_rva:x} 유지 (유효 포인터 및 0/1 값 확인)")
         return old_opp_rva, tuple(opp_chain)
 
     logs.append(
-        "[opponent_side] 자동 확인 불가 (기존 값 유지 — 1P 기본값으로 동작, 필요 시 수동 확인)"
+        "[opponent_side] 자동 확정 불가 (기존 값 유지 — reader가 1P 기본값으로 안전 동작, 필요 시 수동 확인)"
     )
     return None, ()
 

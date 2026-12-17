@@ -1,13 +1,16 @@
 """Move parser, tactical classification, and turn extraction package."""
 
 from parser.move_classifier import (
+    DEFAULT_GAME_MOVE_IDS_PATH,
     DEFAULT_MOVES_PATH,
     build_moves_map,
     classify_move,
     filter_practical_moves,
+    load_game_move_ids,
     load_moves,
     recommend_defensive_step,
     recommend_step_counter,
+    save_game_move_ids,
 )
 from parser.turn_extractor import (
     FLAG_ATTACK,
@@ -26,6 +29,7 @@ from parser.turn_extractor import (
 )
 
 __all__ = [
+    "DEFAULT_GAME_MOVE_IDS_PATH",
     "DEFAULT_MOVES_PATH",
     "FLAG_ATTACK",
     "FLAG_BLOCKSTUN",
@@ -42,8 +46,10 @@ __all__ = [
     "extract_turns",
     "filter_practical_moves",
     "is_hitstop_frame",
+    "load_game_move_ids",
     "load_moves",
     "recommend_defensive_step",
     "recommend_step_counter",
+    "save_game_move_ids",
     "strip_hitstop_frames",
 ]

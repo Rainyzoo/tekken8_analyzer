@@ -1,0 +1,25 @@
+{
+  "patch": "3.03.06",
+  "updated_at": "2026-12-17T00:50:00Z",
+  "mappings": {
+    "df+2": {
+      "move_ids": [
+        1779
+      ],
+      "primary_move_id": 1779
+    },
+    "db+2,4": {
+      "move_ids": [
+        1658,
+        1661
+      ],
+      "primary_move_id": 1661
+    },
+    "ws+1+2": {
+      "move_ids": [
+        1843
+      ],
+      "primary_move_id": 1843
+    }
+  }
+}
