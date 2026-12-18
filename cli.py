@@ -1427,6 +1427,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Path to leo_moves.json",
     )
     probe_parser.add_argument(
+        "--p2-char",
+        default=None,
+        help="Opponent character name for P2 move_id lookup (auto-detected from memory p2_char_id if omitted)",
+    )
+    probe_parser.add_argument(
         "--debug",
         action="store_true",
         help="Print a 1-time pointer-chain dereference trace and include startup/atk_type/state fields",
@@ -1671,6 +1676,7 @@ def main(argv: list[str] | None = None) -> int:
             interval=args.interval,
             max_seconds=args.max_seconds,
             moves_path=args.moves_path,
+            p2_char=args.p2_char,
             debug=args.debug,
             raw=args.raw,
         )
@@ -1726,6 +1732,7 @@ def run_probe(
     interval: float = 0.016,
     max_seconds: float | None = None,
     moves_path: str | Path = DEFAULT_MOVES_PATH,
+    p2_char: str | None = None,
     debug: bool = False,
     raw: bool = False,
 ) -> int:
@@ -1745,13 +1752,14 @@ def run_probe(
     custom_mappings: dict[int, dict[str, Any]] = {}
     if str(db_path) != ":memory:" and Path(db_path).exists():
         with closing(init_db(db_path)) as conn:
-            custom_mappings = get_custom_move_mappings(conn)
+            custom_mappings = get_custom_move_mappings(conn, character="Leo")
 
     reader = Tekken8MemoryReader(offsets, warn_fn=print)
     mode_label = "RAW 원시 모드" if raw else "공격 필터링 모드 (비공격/<=2F 선입력 제외)"
+    p2_label = p2_char if p2_char else "메모리 자동 감지"
     print(
         f"[probe] '{offsets.process_name}' 읽기 전용 연결 시도 중... "
-        f"(오프셋: {offsets_path}, 패치: {offsets.patch_hint}, 주기: {interval:.3f}s, {mode_label})"
+        f"(오프셋: {offsets_path}, 패치: {offsets.patch_hint}, P2: {p2_label}, 주기: {interval:.3f}s, {mode_label})"
     )
     with reader:
         print(
@@ -1791,6 +1799,8 @@ def run_probe(
             reader,
             leo_moves=leo_moves,
             custom_mappings=custom_mappings,
+            p2_char=p2_char,
+            db_path=db_path,
             interval=interval,
             max_seconds=max_seconds,
             raw=raw,

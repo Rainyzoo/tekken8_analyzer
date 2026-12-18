@@ -578,6 +578,31 @@
       </div>
 
       <div class="two-col-grid">
+        <div class="panel-card" id="replayOppUsageCard">
+          <div class="card-head">
+            <h2 id="replayOppUsageHeading">P2(상대) 기술 사용 빈도 TOP</h2>
+            <span id="replayOppUsageMeta" class="card-sub"></span>
+          </div>
+          <div id="replayOppUsageBody" class="usage-list"></div>
+        </div>
+
+        <div class="panel-card" id="replayOppUnknownCard">
+          <div class="card-head">
+            <h2 id="replayOppUnknownHeading">P2(상대) 미등록 move_id 매핑</h2>
+            <div class="replay-filter-controls">
+              <span id="replayOppUnknownCount" class="card-sub"></span>
+              <span id="replayOppMappingStatus" class="evasion-save-status"></span>
+            </div>
+          </div>
+          <div id="replayOppUnknownMovesBody" class="unknown-list"></div>
+          <div id="replayOppCustomMappingsSection" class="custom-mapping-section hidden">
+            <h3>저장된 P2 커스텀 매핑</h3>
+            <div id="replayOppCustomMappingsBody"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="two-col-grid">
         <div class="panel-card">
           <div class="card-head">
             <h2>유리 프레임 (+1 ~ +9) 기능군별 기대값 (eDMG)</h2>
@@ -609,7 +634,7 @@
                 <tr>
                   <th>매치 / 프레임</th>
                   <th>자세</th>
-                  <th class="num">상대 불리</th>
+                  <th>상대 기술 / 불리</th>
                   <th>입력 기술</th>
                   <th>추천 딜캐</th>
                 </tr>

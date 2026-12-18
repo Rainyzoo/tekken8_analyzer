@@ -104,6 +104,7 @@ def test_init_db_creates_tables_and_columns(tmp_path: Path) -> None:
             "frame_adv",
             "distance",
             "p1_move_id",
+            "p2_move_id",
             "p1_action_type",
             "guard_stance",
             "p1_step_dir",

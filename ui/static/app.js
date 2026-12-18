@@ -1122,7 +1122,7 @@
         qs.set("opponent", state.replay.opponentFilter);
       }
       const querySuffix = qs.toString() ? `?${qs.toString()}` : "";
-      const data = await apiGetJson(`/api/replay${querySuffix}`);
+      const data = await apiGetJson(`/api/replay/analyze${querySuffix}`);
       state.replay.loaded = true;
       state.replay.isDemo = Boolean(data.is_demo);
       state.replay.data = data;
@@ -1142,11 +1142,17 @@
     const resp = await apiGetJson(`/api/move-usage?${qs.toString()}`);
     if (state.replay.data) {
       state.replay.data.move_usage = resp.move_usage;
+      state.replay.data.opponent_usage = resp.opponent_usage;
       state.replay.data.custom_mappings = resp.custom_mappings;
+      state.replay.data.opponent_custom_mappings = resp.opponent_custom_mappings;
     } else {
       state.replay.data = resp;
     }
     renderReplayMoveUsage(resp.move_usage, resp.custom_mappings);
+    renderReplayOpponentUsage(
+      resp.opponent_usage || (resp.move_usage && resp.move_usage.opponent_usage),
+      resp.opponent_custom_mappings || []
+    );
   }
 
   function renderReplayMoveUsage(usage, customMappings) {
@@ -1239,7 +1245,7 @@
             .map((s) => `${s.match_id}#F${s.frame}`)
             .join(", ");
           return `
-            <div class="unknown-move-row" data-move-id="${unk.move_id}">
+            <div class="unknown-move-row" data-move-id="${unk.move_id}" data-character="Leo">
               <div class="unknown-move-head">
                 <div>
                   <span class="cmd-cell mono">move_id #${unk.move_id}</span>
@@ -1254,7 +1260,7 @@
               <div class="mapping-inline-form">
                 <input type="text" class="mapping-input mapping-cmd-input" placeholder="커맨드 (예: b+4,1+2)" aria-label="move_id ${unk.move_id} 커맨드" />
                 <input type="text" class="mapping-input mapping-name-input" placeholder="기술명 (선택)" aria-label="move_id ${unk.move_id} 기술명" />
-                <button type="button" class="btn btn-primary btn-sm save-mapping-btn" data-move-id="${unk.move_id}">매핑 저장</button>
+                <button type="button" class="btn btn-primary btn-sm save-mapping-btn" data-move-id="${unk.move_id}" data-character="Leo">매핑 저장</button>
               </div>
             </div>
           `;
@@ -1272,13 +1278,13 @@
         customBody.innerHTML = savedMaps
           .map(
             (cm) => `
-              <div class="custom-mapping-row" data-move-id="${cm.move_id}">
+              <div class="custom-mapping-row" data-move-id="${cm.move_id}" data-character="${escapeHtml(cm.character || "Leo")}">
                 <div class="mapping-inline-form">
                   <span class="cmd-cell mono">#${cm.move_id}</span>
                   <input type="text" class="mapping-input mapping-cmd-input" value="${escapeHtml(cm.command)}" aria-label="커스텀 매핑 #${cm.move_id} 커맨드" />
                   <input type="text" class="mapping-input mapping-name-input" value="${escapeHtml(cm.name || "")}" placeholder="기술명" aria-label="커스텀 매핑 #${cm.move_id} 기술명" />
-                  <button type="button" class="btn btn-secondary btn-sm update-mapping-btn" data-move-id="${cm.move_id}">수정</button>
-                  <button type="button" class="btn btn-danger-ghost btn-sm delete-mapping-btn" data-move-id="${cm.move_id}">삭제</button>
+                  <button type="button" class="btn btn-secondary btn-sm update-mapping-btn" data-move-id="${cm.move_id}" data-character="${escapeHtml(cm.character || "Leo")}">수정</button>
+                  <button type="button" class="btn btn-danger-ghost btn-sm delete-mapping-btn" data-move-id="${cm.move_id}" data-character="${escapeHtml(cm.character || "Leo")}">삭제</button>
                 </div>
               </div>
             `
@@ -1288,8 +1294,136 @@
     }
   }
 
-  async function submitMoveMapping(moveId, command, name) {
-    const statusEl = document.getElementById("replayMappingStatus");
+  function renderReplayOpponentUsage(oppUsage, oppCustomMappings) {
+    const headingEl = document.getElementById("replayOppUsageHeading");
+    const metaEl = document.getElementById("replayOppUsageMeta");
+    const usageBody = document.getElementById("replayOppUsageBody");
+    const unkHeadingEl = document.getElementById("replayOppUnknownHeading");
+    const unkCountEl = document.getElementById("replayOppUnknownCount");
+    const unkBody = document.getElementById("replayOppUnknownMovesBody");
+    const customSection = document.getElementById("replayOppCustomMappingsSection");
+    const customBody = document.getElementById("replayOppCustomMappingsBody");
+    if (!usageBody || !unkBody) return;
+
+    const oppChar = (oppUsage && oppUsage.character) || state.replay.opponentFilter || "상대";
+    if (headingEl) headingEl.textContent = `P2(상대: ${oppChar}) 기술 사용 빈도 TOP`;
+    if (unkHeadingEl) unkHeadingEl.textContent = `P2(${oppChar}) 미등록 move_id 매핑`;
+
+    if (!oppUsage || Number(oppUsage.total_activations || 0) === 0) {
+      if (metaEl) metaEl.textContent = "발동 기록 없음";
+      usageBody.innerHTML = `<p class="meta-muted">집계된 P2(${escapeHtml(oppChar)}) 유효 기술 발동 기록이 없습니다.</p>`;
+      if (unkCountEl) unkCountEl.textContent = "0종";
+      unkBody.innerHTML = `<p class="meta-muted">감지된 P2 미등록 move_id가 없습니다.</p>`;
+    } else {
+      if (metaEl) {
+        metaEl.textContent = `총 ${oppUsage.total_activations}회 (등록 ${oppUsage.known_activation_count} / 미등록 ${oppUsage.unknown_activation_count})`;
+      }
+      const known = (oppUsage.known_moves || []).slice(0, 10);
+      if (known.length === 0) {
+        usageBody.innerHTML = `<p class="meta-muted">등록된 P2(${escapeHtml(oppChar)}) 기술이 아직 없습니다. 우측에서 미등록 ID를 매핑하거나 <code>calibrate-opponent</code>를 실행하세요.</p>`;
+      } else {
+        usageBody.innerHTML = known
+          .map((m, idx) => {
+            const widthPct = Math.min(100, Math.max(2, Number(m.share_pct || 0)));
+            const isCustom = m.mapping_source === "custom";
+            const srcBadge = isCustom
+              ? `<span class="badge badge-custom">사용자 매핑</span>`
+              : `<span class="badge badge-neutral">${escapeHtml(oppChar)} DB</span>`;
+            return `
+              <div class="usage-row">
+                <div class="usage-row-top">
+                  <div class="usage-title-group">
+                    <span class="mono meta-muted">#${idx + 1}</span>
+                    <span class="cmd-cell">${escapeHtml(m.command)}</span>
+                    <span>${escapeHtml(m.name || "-")}</span>
+                    ${srcBadge}
+                  </div>
+                  <span class="mono"><strong>${m.count}회</strong></span>
+                </div>
+                <div class="usage-bar-wrap">
+                  <div class="usage-bar-track">
+                    <div class="usage-bar-fill ${isCustom ? "custom-fill" : ""}" style="width:${widthPct.toFixed(1)}%"></div>
+                  </div>
+                  <span class="usage-pct-label mono">${m.share_pct.toFixed(1)}%</span>
+                </div>
+              </div>
+            `;
+          })
+          .join("");
+      }
+
+      const unknowns = oppUsage.unknown_moves || [];
+      if (unkCountEl) {
+        unkCountEl.textContent =
+          unknowns.length > 0
+            ? `${unknowns.length}종 (${oppUsage.unknown_activation_count}회) 미등록`
+            : "모두 매핑 완료";
+      }
+      if (unknowns.length === 0) {
+        unkBody.innerHTML = `<p class="meta-muted">감지된 P2(${escapeHtml(oppChar)}) 미등록 move_id가 없습니다.</p>`;
+      } else {
+        unkBody.innerHTML = unknowns
+          .slice(0, 10)
+          .map((unk) => {
+            const sampleText = (unk.sample_frames || [])
+              .slice(0, 3)
+              .map((s) => `${s.match_id}#F${s.frame}`)
+              .join(", ");
+            return `
+              <div class="unknown-move-row" data-move-id="${unk.move_id}" data-character="${escapeHtml(oppChar)}">
+                <div class="unknown-move-head">
+                  <div>
+                    <span class="cmd-cell mono">p2_move_id #${unk.move_id}</span>
+                    <span class="badge badge-warn">${unk.count}회 (${unk.share_pct.toFixed(1)}%)</span>
+                  </div>
+                  <span class="meta-muted mono">${escapeHtml(sampleText || "-")}</span>
+                </div>
+                <div class="mapping-inline-form">
+                  <input type="text" class="mapping-input mapping-cmd-input" placeholder="커맨드 (예: d+2)" aria-label="P2 move_id ${unk.move_id} 커맨드" />
+                  <input type="text" class="mapping-input mapping-name-input" placeholder="기술명 (선택)" aria-label="P2 move_id ${unk.move_id} 기술명" />
+                  <button type="button" class="btn btn-primary btn-sm save-opp-mapping-btn" data-move-id="${unk.move_id}" data-character="${escapeHtml(oppChar)}">매핑 저장</button>
+                </div>
+              </div>
+            `;
+          })
+          .join("");
+      }
+    }
+
+    const savedMaps = oppCustomMappings || [];
+    if (customSection && customBody) {
+      if (savedMaps.length === 0) {
+        customSection.classList.add("hidden");
+        customBody.innerHTML = "";
+      } else {
+        customSection.classList.remove("hidden");
+        customBody.innerHTML = savedMaps
+          .map(
+            (cm) => `
+              <div class="custom-mapping-row" data-move-id="${cm.move_id}" data-character="${escapeHtml(cm.character || oppChar)}">
+                <div class="mapping-inline-form">
+                  <span class="cmd-cell mono">#${cm.move_id}</span>
+                  <input type="text" class="mapping-input mapping-cmd-input" value="${escapeHtml(cm.command)}" aria-label="P2 커스텀 매핑 #${cm.move_id} 커맨드" />
+                  <input type="text" class="mapping-input mapping-name-input" value="${escapeHtml(cm.name || "")}" placeholder="기술명" aria-label="P2 커스텀 매핑 #${cm.move_id} 기술명" />
+                  <button type="button" class="btn btn-secondary btn-sm update-opp-mapping-btn" data-move-id="${cm.move_id}" data-character="${escapeHtml(cm.character || oppChar)}">수정</button>
+                  <button type="button" class="btn btn-danger-ghost btn-sm delete-opp-mapping-btn" data-move-id="${cm.move_id}" data-character="${escapeHtml(cm.character || oppChar)}">삭제</button>
+                </div>
+              </div>
+            `
+          )
+          .join("");
+      }
+    }
+  }
+
+  async function submitMoveMapping(
+    moveId,
+    command,
+    name,
+    character = "Leo",
+    statusElId = "replayMappingStatus"
+  ) {
+    const statusEl = document.getElementById(statusElId);
     if (statusEl) {
       statusEl.classList.remove("error");
       statusEl.textContent = command ? "매핑 저장 중..." : "매핑 삭제 중...";
@@ -1299,6 +1433,7 @@
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          character: character || "Leo",
           move_id: Number(moveId),
           command: command || "",
           name: name || "",
@@ -1312,8 +1447,8 @@
       await refreshReplayUsageOnly();
       if (statusEl) {
         statusEl.textContent = data.deleted
-          ? `#${moveId} 매핑 삭제됨`
-          : `#${moveId} → ${command} 저장됨`;
+          ? `[${character}] #${moveId} 매핑 삭제됨`
+          : `[${character}] #${moveId} → ${command} 저장됨`;
       }
     } catch (err) {
       if (statusEl) {
@@ -1330,14 +1465,14 @@
 
     document.getElementById("replayOverviewGrid").innerHTML = `
       <div class="kpi-card">
-        <div class="kpi-label">분석 매치 (시뮬레이션)</div>
+        <div class="kpi-label">분석 매치 (${data.is_demo ? "시뮬레이션" : "실전 DB"})</div>
         <div class="kpi-value">${ov.match_count}판</div>
         <div class="kpi-sub">총 교전 ${ov.turn_count}턴</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">누적 순대미지</div>
         <div class="kpi-value frame-pos">${ov.total_net_damage >= 0 ? "+" : ""}${ov.total_net_damage}</div>
-        <div class="kpi-sub">6판 데스 매치 기준</div>
+        <div class="kpi-sub">분석 매치 기준</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">정당 판단 / 의도적 도박</div>
@@ -1352,6 +1487,10 @@
     `;
 
     renderReplayMoveUsage(data.move_usage, data.custom_mappings);
+    renderReplayOpponentUsage(
+      data.opponent_usage || (data.move_usage && data.move_usage.opponent_usage),
+      data.opponent_custom_mappings || []
+    );
 
     document.getElementById("replayEvBody").innerHTML = (data.advantage_ev || [])
       .map(
@@ -1371,17 +1510,24 @@
     document.getElementById("replayPunishExcluded").textContent =
       `사거리 경계 ${pa.borderline_excluded_count}건 / 원거리 가드백 불가 ${pa.pushback_safe_excluded_count}건 제외`;
     document.getElementById("replayPunishBody").innerHTML = (pa.confirmed_misses || [])
-      .map(
-        (m) => `
+      .map((m) => {
+        const oppDisplay = m.opponent_move_label
+          ? `${escapeHtml(m.opponent_move_label)}`
+          : `${m.opp_last_block_adv}F`;
+        const recs =
+          m.recommended_leo_punish && m.recommended_leo_punish.length > 0
+            ? m.recommended_leo_punish
+            : m.top_recommendations || [];
+        return `
           <tr>
             <td class="mono">${escapeHtml(m.match_id)} #${m.start_frame}</td>
             <td>${escapeHtml(m.guard_stance_label)}</td>
-            <td class="num frame-neg-punish">${m.opp_last_block_adv}F</td>
+            <td class="frame-neg-punish">${oppDisplay}</td>
             <td>${escapeHtml(m.used_move_label)}</td>
-            <td>${(m.top_recommendations || []).map((c) => `<code>${escapeHtml(c)}</code>`).join(", ")}</td>
+            <td>${recs.map((c) => `<code>${escapeHtml(c)}</code>`).join(", ")}</td>
           </tr>
-        `
-      )
+        `;
+      })
       .join("");
 
     document.getElementById("replayVerdictDist").textContent =
@@ -1645,7 +1791,13 @@
           }
           return;
         }
-        submitMoveMapping(btn.dataset.moveId, cmd, name);
+        submitMoveMapping(
+          btn.dataset.moveId,
+          cmd,
+          name,
+          btn.dataset.character || "Leo",
+          "replayMappingStatus"
+        );
       });
     }
 
@@ -1658,12 +1810,82 @@
           if (!row) return;
           const cmd = row.querySelector(".mapping-cmd-input")?.value.trim() || "";
           const name = row.querySelector(".mapping-name-input")?.value.trim() || "";
-          submitMoveMapping(updBtn.dataset.moveId, cmd, name);
+          submitMoveMapping(
+            updBtn.dataset.moveId,
+            cmd,
+            name,
+            updBtn.dataset.character || "Leo",
+            "replayMappingStatus"
+          );
           return;
         }
         const delBtn = e.target.closest(".delete-mapping-btn");
         if (delBtn) {
-          submitMoveMapping(delBtn.dataset.moveId, "", "");
+          submitMoveMapping(
+            delBtn.dataset.moveId,
+            "",
+            "",
+            delBtn.dataset.character || "Leo",
+            "replayMappingStatus"
+          );
+        }
+      });
+    }
+
+    const replayOppUnknownBody = document.getElementById("replayOppUnknownMovesBody");
+    if (replayOppUnknownBody) {
+      replayOppUnknownBody.addEventListener("click", (e) => {
+        const btn = e.target.closest(".save-opp-mapping-btn");
+        if (!btn) return;
+        const row = btn.closest(".unknown-move-row");
+        if (!row) return;
+        const cmd = row.querySelector(".mapping-cmd-input")?.value.trim() || "";
+        const name = row.querySelector(".mapping-name-input")?.value.trim() || "";
+        if (!cmd) {
+          const statusEl = document.getElementById("replayOppMappingStatus");
+          if (statusEl) {
+            statusEl.classList.add("error");
+            statusEl.textContent = "커맨드를 입력해 주세요.";
+          }
+          return;
+        }
+        submitMoveMapping(
+          btn.dataset.moveId,
+          cmd,
+          name,
+          btn.dataset.character || state.replay.opponentFilter || "Jin",
+          "replayOppMappingStatus"
+        );
+      });
+    }
+
+    const replayOppCustomBody = document.getElementById("replayOppCustomMappingsBody");
+    if (replayOppCustomBody) {
+      replayOppCustomBody.addEventListener("click", (e) => {
+        const updBtn = e.target.closest(".update-opp-mapping-btn");
+        if (updBtn) {
+          const row = updBtn.closest(".custom-mapping-row");
+          if (!row) return;
+          const cmd = row.querySelector(".mapping-cmd-input")?.value.trim() || "";
+          const name = row.querySelector(".mapping-name-input")?.value.trim() || "";
+          submitMoveMapping(
+            updBtn.dataset.moveId,
+            cmd,
+            name,
+            updBtn.dataset.character || state.replay.opponentFilter || "Jin",
+            "replayOppMappingStatus"
+          );
+          return;
+        }
+        const delBtn = e.target.closest(".delete-opp-mapping-btn");
+        if (delBtn) {
+          submitMoveMapping(
+            delBtn.dataset.moveId,
+            "",
+            "",
+            delBtn.dataset.character || state.replay.opponentFilter || "Jin",
+            "replayOppMappingStatus"
+          );
         }
       });
     }

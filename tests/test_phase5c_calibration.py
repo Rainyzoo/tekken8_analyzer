@@ -112,12 +112,14 @@ def test_leo_game_move_ids_load_build_moves_map_and_usage_profiler() -> None:
     usage = analyze_move_usage(raw_frames, [], leo_moves, matches_meta={"m1": "Heihachi"})
 
     assert usage["unknown_moves"] == []
-    assert usage["total_activations"] == 5
+    # 1658 -> 1661 (db+2,4) is deduplicated into 1 activation (1661), so 4 total activations
+    assert usage["total_activations"] == 4
     known_by_id = {m["move_id"]: m for m in usage["known_moves"]}
     assert 1796 not in known_by_id
+    assert 1658 not in known_by_id
     assert known_by_id[1843]["command"] == "ws+1+2"
-    assert known_by_id[1658]["command"] == "db+2,4"
     assert known_by_id[1661]["command"] == "db+2,4"
+    assert known_by_id[1661]["count"] == 1
     assert known_by_id[1779]["command"] == "df+2"
     assert known_by_id[102]["command"] == "df+1"
 

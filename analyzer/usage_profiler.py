@@ -1,12 +1,20 @@
-"""Leo move usage frequency profiler and unknown move_id detector."""
+"""Move usage frequency profiler, string deduplication, and unknown move_id detector."""
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-from parser.move_classifier import DEFAULT_GAME_MOVE_IDS_PATH, build_moves_map
+from parser.move_classifier import (
+    DATA_DIR,
+    DEFAULT_GAME_MOVE_IDS_PATH,
+    build_moves_map,
+    character_slug,
+    extract_string_sequences,
+    load_character_moves,
+    load_game_move_ids,
+)
 from parser.turn_extractor import (
     FLAG_ATTACK,
     FLAG_BLOCKSTUN,
@@ -47,26 +55,35 @@ PUNISHED_OUTCOMES = {
     "whiff_punished",
 }
 
+_UNSET: Any = object()
 
-def _normalize_leo_moves(
-    leo_moves: list[dict[str, Any]] | dict[int, dict[str, Any]] | None,
+
+def _normalize_moves_source(
+    moves_source: list[dict[str, Any]] | dict[int, dict[str, Any]] | None,
     game_move_ids_path: str | Path | None = DEFAULT_GAME_MOVE_IDS_PATH,
+    game_move_ids_payload: dict[str, Any] | None = None,
 ) -> dict[int, dict[str, Any]]:
-    if not leo_moves:
+    if not moves_source:
         return {}
-    if isinstance(leo_moves, dict):
+    if isinstance(moves_source, dict):
         result: dict[int, dict[str, Any]] = {}
-        for k, v in leo_moves.items():
+        for k, v in moves_source.items():
             if isinstance(v, dict):
                 key_id = int(k)
                 result[key_id] = v
-                if v.get("move_id") is not None:
+                if v.get("move_id") is not None and not v.get("is_shared_starter"):
                     canon_id = int(v["move_id"])
                     if canon_id not in result:
                         result[canon_id] = v
         return result
-    valid_list = [m for m in leo_moves if isinstance(m, dict) and m.get("move_id") is not None]
-    return build_moves_map(valid_list, game_move_ids_path=game_move_ids_path)
+    valid_list = [
+        m for m in moves_source if isinstance(m, dict) and m.get("move_id") is not None
+    ]
+    return build_moves_map(
+        valid_list,
+        game_move_ids_path=game_move_ids_path,
+        game_move_ids_payload=game_move_ids_payload,
+    )
 
 
 def _normalize_custom_mappings(
@@ -163,8 +180,9 @@ def _frame_sort_key(frame: dict[str, Any]) -> tuple[str, int, int]:
     return (match_id, round_num, frame_num)
 
 
-def _is_valid_attack_frame(frame: dict[str, Any]) -> int | None:
-    mid_raw = frame.get("p1_move_id")
+def _is_valid_attack_frame(frame: dict[str, Any], side: str = "p1") -> int | None:
+    prefix = "p2" if str(side).lower() == "p2" else "p1"
+    mid_raw = frame.get(f"{prefix}_move_id")
     if mid_raw is None:
         return None
     mid = int(mid_raw)
@@ -172,25 +190,62 @@ def _is_valid_attack_frame(frame: dict[str, Any]) -> int | None:
         return None
 
     action_state = str(
-        frame.get("p1_action_state")
-        or frame.get("state")
-        or frame.get("p1_action_type")
+        frame.get(f"{prefix}_action_state")
+        or (frame.get("state") if prefix == "p1" else "")
+        or frame.get(f"{prefix}_action_type")
         or ""
     ).strip().lower()
     if action_state in NON_ATTACK_STATES:
         return None
 
-    flags = int(frame.get("p1_state_flags") or 0)
+    flags = int(frame.get(f"{prefix}_state_flags") or 0)
     if flags != 0 and (flags & FLAG_ATTACK) == 0 and (flags & NON_ATTACK_MASK) != 0:
         return None
 
-    if "p1_attack_startup" in frame or "p1_attack_type" in frame:
-        startup = int(frame.get("p1_attack_startup") or 0)
-        atk_type = int(frame.get("p1_attack_type") or 0)
+    startup_key = f"{prefix}_attack_startup"
+    type_key = f"{prefix}_attack_type"
+    if startup_key in frame or type_key in frame:
+        startup = int(frame.get(startup_key) or 0)
+        atk_type = int(frame.get(type_key) or 0)
         if startup <= 0 and atk_type in NON_ATTACK_TYPES:
             return None
 
     return mid
+
+
+def _resolve_string_sequences(
+    string_sequences: dict[tuple[int, ...], int] | None,
+    game_move_ids_path: str | Path | None,
+    game_move_ids_payload: dict[str, Any] | None,
+) -> dict[tuple[int, ...], int]:
+    if string_sequences is not None:
+        return {tuple(int(x) for x in k): int(v) for k, v in string_sequences.items() if len(k) >= 2}
+    if game_move_ids_payload is not None:
+        return extract_string_sequences(game_move_ids_payload)
+    if game_move_ids_path is not None:
+        payload = load_game_move_ids(game_move_ids_path)
+        return extract_string_sequences(payload)
+    return {}
+
+
+def _detect_primary_opponent(
+    raw_frames: list[dict[str, Any]] | None,
+    turns: list[dict[str, Any]] | None,
+    match_opps: dict[str, str],
+) -> str | None:
+    counts: Counter[str] = Counter()
+    for opp in match_opps.values():
+        if opp:
+            counts[opp] += 1
+    if not counts:
+        for seq in (raw_frames or (), turns or ()):
+            for row in seq:
+                opp = _resolve_row_opponent(row, match_opps)
+                if opp:
+                    counts[opp] += 1
+    if not counts:
+        return None
+    return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
 
 
 def analyze_move_usage(
@@ -203,11 +258,36 @@ def analyze_move_usage(
     *,
     min_hold_frames: int = 3,
     game_move_ids_path: str | Path | None = DEFAULT_GAME_MOVE_IDS_PATH,
+    game_move_ids_payload: dict[str, Any] | None = None,
+    string_sequences: dict[tuple[int, ...], int] | None = None,
+    side: str = "p1",
+    include_opponent_usage: bool = True,
+    opponent_char: str | None = None,
+    opponent_moves: list[dict[str, Any]] | dict[int, dict[str, Any]] | None = None,
+    opponent_custom_mappings: dict[int, dict[str, Any]] | list[dict[str, Any]] | None = None,
+    opponent_game_move_ids_path: str | Path | None = _UNSET,
+    opponent_game_move_ids_payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Aggregate Leo move activations, turn efficiency, opponent splits, and unknown move_ids."""
-    leo_map = _normalize_leo_moves(leo_moves, game_move_ids_path=game_move_ids_path)
+    """Aggregate move activations, string dedup, turn efficiency, and P2 opponent usage."""
+    norm_side = "p2" if str(side).lower() == "p2" else "p1"
+    db_source_tag = "leo_db" if norm_side == "p1" else "char_db"
+
+    moves_map = _normalize_moves_source(
+        leo_moves,
+        game_move_ids_path=game_move_ids_path,
+        game_move_ids_payload=game_move_ids_payload,
+    )
     custom_map = _normalize_custom_mappings(custom_mappings)
     match_opps = _normalize_matches_meta(matches_meta, raw_frames, turns)
+    active_sequences = _resolve_string_sequences(
+        string_sequences, game_move_ids_path, game_move_ids_payload
+    )
+    max_seq_len = max((len(seq) for seq in active_sequences), default=0)
+    string_prefixes: set[tuple[int, int]] = {
+        (seq[i], seq[i + 1])
+        for seq in active_sequences
+        for i in range(len(seq) - 1)
+    }
 
     all_opps: set[str] = {opp for opp in match_opps.values() if opp}
     for seq in (raw_frames or (), turns or ()):
@@ -248,6 +328,39 @@ def analyze_move_usage(
             )
         opp_move_counts[opp_label][mid] += 1
 
+    def _commit_chain(
+        chain: list[tuple[int, int, str]], match_id: str, round_num: int
+    ) -> None:
+        if not chain:
+            return
+        if not active_sequences or len(chain) < 2:
+            for mid, start_frame, opp_label in chain:
+                _commit_activation(mid, match_id, round_num, start_frame, opp_label)
+            return
+
+        idx = 0
+        total = len(chain)
+        while idx < total:
+            matched_len = 0
+            matched_primary: int | None = None
+            upper = min(max_seq_len, total - idx)
+            for length in range(upper, 1, -1):
+                seq_key = tuple(chain[idx + offset][0] for offset in range(length))
+                if seq_key in active_sequences:
+                    matched_len = length
+                    matched_primary = active_sequences[seq_key]
+                    break
+            if matched_len >= 2 and matched_primary is not None:
+                _, start_frame, opp_label = chain[idx]
+                _commit_activation(
+                    matched_primary, match_id, round_num, start_frame, opp_label
+                )
+                idx += matched_len
+            else:
+                mid, start_frame, opp_label = chain[idx]
+                _commit_activation(mid, match_id, round_num, start_frame, opp_label)
+                idx += 1
+
     if raw_frames is not None:
         filtered_frames = [f for f in raw_frames if _matches_opp(f)]
         sorted_frames = sorted(filtered_frames, key=_frame_sort_key)
@@ -264,6 +377,8 @@ def analyze_move_usage(
         prev_kept_by_stream: dict[tuple[str, int], dict[str, Any]] = {}
         # Active segment per (match_id, round_num): (move_id, start_frame, opp_label)
         active_seg_by_stream: dict[tuple[str, int], tuple[int, int, str] | None] = {}
+        # Contiguous attack chain (since last idle/non-attack) per stream for string deduplication
+        chain_by_stream: dict[tuple[str, int], list[tuple[int, int, str]]] = defaultdict(list)
         hold_threshold = max(1, int(min_hold_frames))
 
         for frame in deduped_frames:
@@ -277,7 +392,7 @@ def analyze_move_usage(
                 continue
 
             prev_kept_by_stream[stream_key] = frame
-            mid = _is_valid_attack_frame(frame)
+            mid = _is_valid_attack_frame(frame, side=norm_side)
             active_seg = active_seg_by_stream.get(stream_key)
 
             if mid is not None:
@@ -287,34 +402,49 @@ def analyze_move_usage(
                 elif active_seg[0] != mid:
                     prev_mid, prev_start, prev_opp = active_seg
                     span = frame_num - prev_start
+                    is_known_transition = (prev_mid, mid) in string_prefixes
                     # Discard <= (min_hold_frames - 1)F direct attack->attack input buffer (e.g. 1F 1796 -> 1843)
-                    if span <= 0 or span >= hold_threshold:
-                        _commit_activation(
-                            prev_mid, match_id, round_num, prev_start, prev_opp
+                    # unless it is a calibrated multi-hit string transition
+                    if is_known_transition or span <= 0 or span >= hold_threshold:
+                        chain_by_stream[stream_key].append(
+                            (prev_mid, prev_start, prev_opp)
                         )
                     active_seg_by_stream[stream_key] = (mid, frame_num, opp_label)
             else:
                 if active_seg is not None:
-                    prev_mid, prev_start, prev_opp = active_seg
-                    _commit_activation(
-                        prev_mid, match_id, round_num, prev_start, prev_opp
-                    )
+                    chain_by_stream[stream_key].append(active_seg)
                     active_seg_by_stream[stream_key] = None
+                if chain_by_stream[stream_key]:
+                    _commit_chain(chain_by_stream[stream_key], match_id, round_num)
+                    chain_by_stream[stream_key] = []
 
-        # Flush any trailing active segment at end of each stream
-        for (match_id, round_num), active_seg in active_seg_by_stream.items():
+        # Flush any trailing active segment and chain in deterministic (match_id, round_num) order
+        all_streams = sorted(
+            set(active_seg_by_stream.keys()) | set(chain_by_stream.keys())
+        )
+        for stream_key in all_streams:
+            match_id, round_num = stream_key
+            active_seg = active_seg_by_stream.get(stream_key)
             if active_seg is not None:
-                prev_mid, prev_start, prev_opp = active_seg
-                _commit_activation(prev_mid, match_id, round_num, prev_start, prev_opp)
+                chain_by_stream[stream_key].append(active_seg)
+            if chain_by_stream[stream_key]:
+                _commit_chain(chain_by_stream[stream_key], match_id, round_num)
     else:
         for turn in turns or ():
             if not _matches_opp(turn):
                 continue
-            mid_raw = (
-                turn.get("my_move_id")
-                if turn.get("my_move_id") is not None
-                else turn.get("p1_move_id")
-            )
+            if norm_side == "p2":
+                mid_raw = (
+                    turn.get("p2_move_id")
+                    if turn.get("p2_move_id") is not None
+                    else turn.get("opp_move_id")
+                )
+            else:
+                mid_raw = (
+                    turn.get("my_move_id")
+                    if turn.get("my_move_id") is not None
+                    else turn.get("p1_move_id")
+                )
             if mid_raw is None or int(mid_raw) <= 0:
                 continue
             mid = int(mid_raw)
@@ -349,11 +479,18 @@ def analyze_move_usage(
     for turn in turns or ():
         if not _matches_opp(turn):
             continue
-        mid_raw = (
-            turn.get("my_move_id")
-            if turn.get("my_move_id") is not None
-            else turn.get("p1_move_id")
-        )
+        if norm_side == "p2":
+            mid_raw = (
+                turn.get("p2_move_id")
+                if turn.get("p2_move_id") is not None
+                else turn.get("opp_move_id")
+            )
+        else:
+            mid_raw = (
+                turn.get("my_move_id")
+                if turn.get("my_move_id") is not None
+                else turn.get("p1_move_id")
+            )
         if mid_raw is None or int(mid_raw) <= 0:
             continue
         mid = int(mid_raw)
@@ -393,15 +530,16 @@ def analyze_move_usage(
             else 0.0
         )
 
-        if mid in leo_map:
-            mv = leo_map[mid]
+        if mid in moves_map:
+            mv = moves_map[mid]
             known_moves.append(
                 {
                     "move_id": mid,
                     "command": str(mv.get("command") or f"id:{mid}"),
                     "name": str(mv.get("name") or ""),
                     "note": "",
-                    "mapping_source": "leo_db",
+                    "mapping_source": db_source_tag,
+                    "is_shared_starter": bool(mv.get("is_shared_starter", False)),
                     "count": count,
                     "share_pct": share_pct,
                     "turn_count": turn_cnt,
@@ -423,6 +561,7 @@ def analyze_move_usage(
                     "name": cm["name"] or "(사용자 매핑)",
                     "note": cm["note"],
                     "mapping_source": "custom",
+                    "is_shared_starter": False,
                     "count": count,
                     "share_pct": share_pct,
                     "turn_count": turn_cnt,
@@ -464,11 +603,11 @@ def analyze_move_usage(
         sorted_opp = sorted(counts_map.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
         top_moves: list[dict[str, Any]] = []
         for mid, cnt in sorted_opp:
-            if mid in leo_map:
-                cmd = str(leo_map[mid].get("command") or f"id:{mid}")
-                name = str(leo_map[mid].get("name") or "")
+            if mid in moves_map:
+                cmd = str(moves_map[mid].get("command") or f"id:{mid}")
+                name = str(moves_map[mid].get("name") or "")
                 is_known = True
-                source = "leo_db"
+                source = db_source_tag
             elif mid in custom_map:
                 cmd = custom_map[mid]["command"]
                 name = custom_map[mid]["name"] or "(사용자 매핑)"
@@ -503,7 +642,8 @@ def analyze_move_usage(
     known_activation_count = sum(int(m["count"]) for m in known_moves)
     unknown_activation_count = sum(int(m["count"]) for m in unknown_moves)
 
-    return {
+    result: dict[str, Any] = {
+        "side": norm_side,
         "total_activations": total_activations,
         "known_activation_count": known_activation_count,
         "unknown_activation_count": unknown_activation_count,
@@ -515,3 +655,52 @@ def analyze_move_usage(
         "unknown_moves": unknown_moves,
         "by_opponent": by_opponent,
     }
+
+    if norm_side == "p1" and include_opponent_usage:
+        resolved_opp = (
+            str(opponent_char or "").strip()
+            or opp_filter_clean
+            or _detect_primary_opponent(raw_frames, turns, match_opps)
+        )
+        if opponent_moves is not None:
+            opp_moves_source = opponent_moves
+        elif resolved_opp:
+            opp_moves_source = load_character_moves(resolved_opp)
+        else:
+            opp_moves_source = []
+
+        if opponent_game_move_ids_path is _UNSET:
+            opp_gids_path: str | Path | None = (
+                DATA_DIR / f"{character_slug(resolved_opp)}_game_move_ids.json"
+                if resolved_opp
+                else None
+            )
+        else:
+            opp_gids_path = opponent_game_move_ids_path
+
+        p2_res = analyze_move_usage(
+            raw_frames,
+            turns,
+            opp_moves_source,
+            custom_mappings=opponent_custom_mappings,
+            opponent_filter=opp_filter_clean,
+            matches_meta=matches_meta,
+            min_hold_frames=min_hold_frames,
+            game_move_ids_path=opp_gids_path,
+            game_move_ids_payload=opponent_game_move_ids_payload,
+            side="p2",
+            include_opponent_usage=False,
+        )
+        result["opponent_usage"] = {
+            "character": resolved_opp or "Unknown",
+            "has_move_db": bool(opp_moves_source),
+            "total_activations": p2_res["total_activations"],
+            "known_activation_count": p2_res["known_activation_count"],
+            "unknown_activation_count": p2_res["unknown_activation_count"],
+            "unique_known_moves": p2_res["unique_known_moves"],
+            "unique_unknown_moves": p2_res["unique_unknown_moves"],
+            "known_moves": p2_res["known_moves"],
+            "unknown_moves": p2_res["unknown_moves"],
+        }
+
+    return result

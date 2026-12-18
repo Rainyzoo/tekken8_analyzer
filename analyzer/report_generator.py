@@ -299,10 +299,33 @@ def generate_match_report(
     raw_frames: list[dict[str, Any]] | None = None,
     custom_mappings: dict[int, dict[str, Any]] | list[dict[str, Any]] | None = None,
     matches_meta: dict[str, str] | list[dict[str, Any]] | None = None,
+    opponent_moves_map: dict[int, dict[str, Any]] | None = None,
+    opponent_char: str | None = None,
+    opponent_custom_mappings: dict[int, dict[str, Any]] | list[dict[str, Any]] | None = None,
 ) -> str:
     """Combine core engine, deathmatch, and move usage analytics into a Markdown report."""
+    from analyzer.usage_profiler import analyze_move_usage
+    from parser.move_classifier import build_character_moves_map
+
+    resolved_opp_char = str(opponent_char or "").strip() or None
+    if resolved_opp_char is None and isinstance(matches_meta, dict) and matches_meta:
+        first_val = next(iter(matches_meta.values()))
+        if isinstance(first_val, dict):
+            resolved_opp_char = str(first_val.get("p2_char") or "").strip() or None
+        elif first_val:
+            resolved_opp_char = str(first_val).strip() or None
+    if opponent_moves_map is None and resolved_opp_char:
+        auto_opp_map = build_character_moves_map(resolved_opp_char)
+        if auto_opp_map:
+            opponent_moves_map = auto_opp_map
+
     adv_ev = calculate_advantage_ev(events, moves_map)
-    punish_eval = evaluate_punish_opportunities(events, moves_map)
+    punish_eval = evaluate_punish_opportunities(
+        events,
+        moves_map,
+        opponent_moves_map=opponent_moves_map,
+        opponent_char=resolved_opp_char,
+    )
     confirmed_misses = punish_eval["confirmed_misses"]
     borderline_cnt = len(punish_eval["borderline_misses"])
     pushback_cnt = len(punish_eval["pushback_safe"])
@@ -318,14 +341,15 @@ def generate_match_report(
     adaptation = analyze_adaptation(match_turns_list, moves_map)
     counter_adj = recommend_counter_adjustment(events, moves_map)
 
-    from analyzer.usage_profiler import analyze_move_usage
-
     usage = analyze_move_usage(
         raw_frames,
         events,
         moves_map,
         custom_mappings=custom_mappings,
         matches_meta=matches_meta,
+        opponent_char=resolved_opp_char,
+        opponent_moves=opponent_moves_map,
+        opponent_custom_mappings=opponent_custom_mappings,
     )
 
     total_turns = len(events)
@@ -377,8 +401,8 @@ def generate_match_report(
     if confirmed_misses:
         lines.extend(
             [
-                "| 매치 ID | 프레임 | 가드 자세 | 상대 불리 | 입력 기술 | 사유 | 추천 딜캐 |",
-                "|---|---:|---|---:|---|---|---|",
+                "| 매치 ID | 프레임 | 가드 자세 | 상대 기술 / 불리 | 입력 기술 | 사유 | 추천 딜캐 |",
+                "|---|---:|---|---|---|---|---|",
             ]
         )
         for miss in confirmed_misses:
@@ -389,16 +413,25 @@ def generate_match_report(
                 else "미입력 (가드/대기)"
             )
             stance_ko = "앉아(WS)" if miss.get("guard_stance") == "crouching" else "선자세"
+            opp_label = miss.get("opponent_move_label")
+            if opp_label:
+                opp_col = f"{opp_label} 가드 후 딜캐 누락"
+            else:
+                opp_col = f"{miss['opp_last_block_adv']}F"
             reason_ko = (
                 "반격 미입력"
                 if miss["reason"] == "no_punish_attempted"
                 else f"발동 느림 ({miss['used_startup']}F > {miss['punish_window']}F)"
             )
-            top_recs = list(reversed(miss["recommended_moves"]))[:5]
-            rec_cmds = ", ".join(f"`{c}`" for c in top_recs) or "-"
+            leo_recs = miss.get("recommended_leo_punish") or []
+            if leo_recs and any("(" in str(r) for r in leo_recs):
+                rec_cmds = ", ".join(f"`{c}`" for c in leo_recs[:5])
+            else:
+                top_recs = list(reversed(miss["recommended_moves"]))[:5]
+                rec_cmds = ", ".join(f"`{c}`" for c in top_recs) or "-"
             lines.append(
                 f"| {miss.get('match_id') or '-'} | {miss.get('start_frame') or '-'} | "
-                f"{stance_ko} | {miss['opp_last_block_adv']}F | {used_label} | {reason_ko} | {rec_cmds} |"
+                f"{stance_ko} | {opp_col} | {used_label} | {reason_ko} | {rec_cmds} |"
             )
     else:
         lines.append("- `-10F` 이하 유효 사거리 내 확정 딜레이 캐치 누락이 발견되지 않았습니다.")
@@ -509,7 +542,7 @@ def generate_match_report(
 
     lines.extend(["", "## 6. 기술 사용 빈도 TOP & 미등록 move_id", ""])
     lines.append(
-        f"- **총 유효 기술 발동:** {usage['total_activations']}회 "
+        f"- **총 유효 기술 발동 (P1 Leo):** {usage['total_activations']}회 "
         f"(등록 {usage['known_activation_count']}회 / 미등록 {usage['unknown_activation_count']}회)"
     )
     if usage["known_moves"]:
@@ -548,5 +581,43 @@ def generate_match_report(
             )
     else:
         lines.append("- 미등록 `move_id`가 감지되지 않았습니다.")
+
+    opp_usage = usage.get("opponent_usage")
+    if isinstance(opp_usage, dict) and int(opp_usage.get("total_activations", 0)) > 0:
+        opp_char_label = opp_usage.get("character") or "상대"
+        lines.extend(
+            [
+                "",
+                f"### P2(상대: {opp_char_label}) 기술 사용 빈도 TOP & 미등록 move_id",
+                "",
+                f"- **총 유효 기술 발동 (P2 {opp_char_label}):** {opp_usage['total_activations']}회 "
+                f"(등록 {opp_usage['known_activation_count']}회 / 미등록 {opp_usage['unknown_activation_count']}회)",
+            ]
+        )
+        if opp_usage.get("known_moves"):
+            lines.extend(
+                [
+                    "",
+                    "| 순위 | 커맨드 | 기술명 | 출처 | 사용 | 비중(%) |",
+                    "|---:|---|---|---|---:|---:|",
+                ]
+            )
+            for rank, item in enumerate(opp_usage["known_moves"][:10], start=1):
+                src_label = (
+                    "사용자 매핑"
+                    if item["mapping_source"] == "custom"
+                    else f"{opp_char_label} DB"
+                )
+                lines.append(
+                    f"| {rank} | `{item['command']}` | {item['name']} | {src_label} | "
+                    f"{item['count']} | {item['share_pct']:.1f}% |"
+                )
+        if opp_usage.get("unknown_moves"):
+            lines.append("")
+            lines.append(f"- **P2({opp_char_label}) 미등록 move_id:**")
+            for unk in opp_usage["unknown_moves"][:10]:
+                lines.append(
+                    f"  - `p2_move_id={unk['move_id']}`: {unk['count']}회 ({unk['share_pct']:.1f}%)"
+                )
 
     return "\n".join(lines)

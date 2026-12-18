@@ -65,6 +65,9 @@ def evaluate_punish_opportunities(
     events: list[dict[str, Any]],
     moves_map: dict[int, dict[str, Any]],
     reach_margin: float = 0.15,
+    *,
+    opponent_moves_map: dict[int, dict[str, Any]] | None = None,
+    opponent_char: str | None = None,
 ) -> dict[str, Any]:
     """Classify missed punishes into confirmed_misses, borderline_misses, and pushback_safe."""
     confirmed_misses: list[dict[str, Any]] = []
@@ -72,7 +75,11 @@ def evaluate_punish_opportunities(
     pushback_safe: list[dict[str, Any]] = []
 
     unique_moves = list(
-        {int(m.get("move_id", idx)): m for idx, m in enumerate(moves_map.values())}.values()
+        {
+            int(m.get("move_id", idx)): m
+            for idx, m in enumerate(moves_map.values())
+            if not m.get("is_shared_starter")
+        }.values()
     )
     sorted_moves = sorted(
         unique_moves,
@@ -145,7 +152,69 @@ def evaluate_punish_opportunities(
             recommended_moves = []
             target_bucket = pushback_safe
 
-        if reason == "no_punish_attempted":
+        opp_mid_raw = (
+            event.get("p2_move_id")
+            if event.get("p2_move_id") is not None
+            else event.get("opp_move_id")
+        )
+        opp_mid = (
+            int(opp_mid_raw)
+            if opp_mid_raw is not None and int(opp_mid_raw) > 0
+            else None
+        )
+        opp_move = (
+            opponent_moves_map.get(opp_mid)
+            if (opponent_moves_map and opp_mid is not None)
+            else None
+        )
+        resolved_opp_char = (
+            str(
+                opponent_char
+                or (opp_move.get("character") if isinstance(opp_move, dict) else "")
+                or event.get("p2_char")
+                or event.get("opponent")
+                or ""
+            ).strip()
+            or None
+        )
+        opp_cmd = (
+            str(opp_move.get("command") or "").strip() or None
+            if isinstance(opp_move, dict)
+            else None
+        )
+        opp_name = (
+            str(opp_move.get("name") or "").strip() or None
+            if isinstance(opp_move, dict)
+            else None
+        )
+        opp_leo_punish = (
+            [str(p) for p in (opp_move.get("leo_punish") or []) if str(p).strip()]
+            if isinstance(opp_move, dict)
+            else []
+        )
+        if range_status == "pushback_safe":
+            recommended_leo_punish: list[str] = []
+        elif opp_leo_punish:
+            recommended_leo_punish = opp_leo_punish
+        else:
+            recommended_leo_punish = list(recommended_moves)
+
+        char_prefix = f"{resolved_opp_char} " if resolved_opp_char else ""
+        opp_move_label = f"{char_prefix}{opp_cmd} ({opp_adv_int}F)" if opp_cmd else None
+
+        if opp_cmd:
+            if reason == "no_punish_attempted":
+                detail = (
+                    f"{char_prefix}{opp_cmd} ({opp_adv_int}F) 가드 후 딜캐 누락"
+                    f" — {guard_stance} 가드 후 반격 기술을 입력하지 않았습니다."
+                )
+            else:
+                used_cmd = moves_map[move_id].get("command") if move_id is not None else "?"
+                detail = (
+                    f"{char_prefix}{opp_cmd} ({opp_adv_int}F) 가드 후 딜캐 누락"
+                    f" — 발동 {used_startup}F 기술({used_cmd})을 사용해 확정 딜캐({punish_window}F)를 놓쳤습니다."
+                )
+        elif reason == "no_punish_attempted":
             detail = (
                 f"{guard_stance} 가드 후 상대 불리 {opp_adv_int}F"
                 f"(딜캐 가능 {punish_window}F) 상황에서 반격 기술을 입력하지 않았습니다."
@@ -169,10 +238,16 @@ def evaluate_punish_opportunities(
                 "opp_last_block_adv": opp_adv_int,
                 "punish_window": punish_window,
                 "p1_move_id": move_id,
+                "p2_move_id": opp_mid,
+                "opponent_char": resolved_opp_char,
+                "opponent_move_command": opp_cmd,
+                "opponent_move_name": opp_name,
+                "opponent_move_label": opp_move_label,
                 "used_startup": used_startup,
                 "reason": reason,
                 "detail": detail,
                 "recommended_moves": recommended_moves,
+                "recommended_leo_punish": recommended_leo_punish,
             }
         )
 
@@ -187,10 +262,17 @@ def detect_missed_punishes(
     events: list[dict[str, Any]],
     moves_map: dict[int, dict[str, Any]],
     reach_margin: float = 0.15,
+    *,
+    opponent_moves_map: dict[int, dict[str, Any]] | None = None,
+    opponent_char: str | None = None,
 ) -> list[dict[str, Any]]:
     """Detect missed or too-slow punishes within punish reach (excluding pushback_safe)."""
     evaluated = evaluate_punish_opportunities(
-        events, moves_map, reach_margin=reach_margin
+        events,
+        moves_map,
+        reach_margin=reach_margin,
+        opponent_moves_map=opponent_moves_map,
+        opponent_char=opponent_char,
     )
     return evaluated["confirmed_misses"] + evaluated["borderline_misses"]
 

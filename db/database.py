@@ -23,9 +23,54 @@ def get_connection(db_path: str | Path) -> sqlite3.Connection:
     return conn
 
 
+def _migrate_existing_schema(conn: sqlite3.Connection) -> None:
+    """Safely migrate legacy SQLite databases in-place without data loss."""
+    tables = {
+        str(r["name"])
+        for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        ).fetchall()
+    }
+
+    if "custom_move_mappings" in tables:
+        cols = [
+            str(r["name"])
+            for r in conn.execute("PRAGMA table_info(custom_move_mappings)").fetchall()
+        ]
+        if "character" not in cols:
+            conn.executescript(
+                """
+                ALTER TABLE custom_move_mappings RENAME TO _custom_move_mappings_legacy;
+                CREATE TABLE custom_move_mappings (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    character TEXT NOT NULL DEFAULT 'Leo',
+                    move_id INTEGER NOT NULL,
+                    command TEXT NOT NULL,
+                    name TEXT DEFAULT '',
+                    note TEXT DEFAULT '',
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(character, move_id)
+                );
+                INSERT INTO custom_move_mappings (character, move_id, command, name, note, updated_at)
+                SELECT 'Leo', move_id, command, COALESCE(name, ''), COALESCE(note, ''), updated_at
+                FROM _custom_move_mappings_legacy;
+                DROP TABLE _custom_move_mappings_legacy;
+                """
+            )
+
+    if "turn_events" in tables:
+        turn_cols = {
+            str(r["name"])
+            for r in conn.execute("PRAGMA table_info(turn_events)").fetchall()
+        }
+        if "p2_move_id" not in turn_cols:
+            conn.execute("ALTER TABLE turn_events ADD COLUMN p2_move_id INTEGER")
+
+
 def init_db(db_path: str | Path) -> sqlite3.Connection:
-    """Initialize the SQLite3 database schema and return an active connection."""
+    """Initialize the SQLite3 database schema (auto-migrating legacy tables) and return an active connection."""
     conn = get_connection(db_path)
+    _migrate_existing_schema(conn)
     schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
     conn.executescript(schema_sql)
     conn.execute("PRAGMA foreign_keys = ON;")
@@ -111,6 +156,7 @@ def insert_turn_event(conn: sqlite3.Connection, event: dict[str, Any]) -> int:
             frame_adv,
             distance,
             p1_move_id,
+            p2_move_id,
             p1_action_type,
             guard_stance,
             action_context,
@@ -129,6 +175,7 @@ def insert_turn_event(conn: sqlite3.Connection, event: dict[str, Any]) -> int:
             :frame_adv,
             :distance,
             :p1_move_id,
+            :p2_move_id,
             :p1_action_type,
             :guard_stance,
             :action_context,
@@ -148,6 +195,7 @@ def insert_turn_event(conn: sqlite3.Connection, event: dict[str, Any]) -> int:
             "frame_adv": event.get("frame_adv"),
             "distance": event.get("distance"),
             "p1_move_id": event.get("p1_move_id"),
+            "p2_move_id": event.get("p2_move_id"),
             "p1_action_type": event.get("p1_action_type"),
             "guard_stance": event.get("guard_stance", "standing"),
             "action_context": event.get("action_context", "neutral"),
@@ -399,21 +447,31 @@ def _validate_custom_move_id(move_id: Any) -> int:
     return mid
 
 
+def _normalize_character_name(character: str | None) -> str:
+    clean = str(character or "Leo").strip()
+    return clean if clean else "Leo"
+
+
 def get_custom_move_mappings(
     conn: sqlite3.Connection,
+    character: str = "Leo",
 ) -> dict[int, dict[str, Any]]:
-    """Return user-defined move_id mappings keyed by integer move_id."""
+    """Return user-defined move_id mappings for a character keyed by integer move_id."""
+    char_name = _normalize_character_name(character)
     rows = conn.execute(
         """
-        SELECT move_id, command, name, note, updated_at
+        SELECT character, move_id, command, name, note, updated_at
         FROM custom_move_mappings
+        WHERE LOWER(character) = LOWER(?)
         ORDER BY move_id ASC
-        """
+        """,
+        (char_name,),
     ).fetchall()
     result: dict[int, dict[str, Any]] = {}
     for row in rows:
         mid = int(row["move_id"])
         result[mid] = {
+            "character": str(row["character"] or char_name),
             "move_id": mid,
             "command": str(row["command"]),
             "name": str(row["name"] or ""),
@@ -423,15 +481,54 @@ def get_custom_move_mappings(
     return result
 
 
+def list_custom_move_mappings(
+    conn: sqlite3.Connection,
+    character: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return user-defined move_id mappings as a list, optionally filtered by character."""
+    if character is not None and str(character).strip():
+        char_name = _normalize_character_name(character)
+        rows = conn.execute(
+            """
+            SELECT character, move_id, command, name, note, updated_at
+            FROM custom_move_mappings
+            WHERE LOWER(character) = LOWER(?)
+            ORDER BY character ASC, move_id ASC
+            """,
+            (char_name,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT character, move_id, command, name, note, updated_at
+            FROM custom_move_mappings
+            ORDER BY character ASC, move_id ASC
+            """
+        ).fetchall()
+    return [
+        {
+            "character": str(row["character"] or "Leo"),
+            "move_id": int(row["move_id"]),
+            "command": str(row["command"]),
+            "name": str(row["name"] or ""),
+            "note": str(row["note"] or ""),
+            "updated_at": str(row["updated_at"]),
+        }
+        for row in rows
+    ]
+
+
 def upsert_custom_move_mapping(
     conn: sqlite3.Connection,
     move_id: int,
     command: str,
     name: str = "",
     note: str = "",
+    character: str = "Leo",
 ) -> dict[str, Any]:
-    """Insert or update a user-defined move_id mapping in custom_move_mappings."""
+    """Insert or update a character-scoped user-defined move_id mapping."""
     mid = _validate_custom_move_id(move_id)
+    char_name = _normalize_character_name(character)
     clean_command = str(command or "").strip()
     if not clean_command:
         raise ValueError("'command' must not be empty.")
@@ -439,28 +536,48 @@ def upsert_custom_move_mapping(
     clean_note = str(note or "").strip()
     updated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
-    conn.execute(
+    # Normalize existing casing if a row with different character case exists
+    existing = conn.execute(
         """
-        INSERT INTO custom_move_mappings (move_id, command, name, note, updated_at)
-        VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(move_id) DO UPDATE SET
-            command = excluded.command,
-            name = excluded.name,
-            note = excluded.note,
-            updated_at = excluded.updated_at
+        SELECT character
+        FROM custom_move_mappings
+        WHERE LOWER(character) = LOWER(?) AND move_id = ?
         """,
-        (mid, clean_command, clean_name, clean_note, updated_at),
-    )
+        (char_name, mid),
+    ).fetchone()
+    if existing is not None:
+        conn.execute(
+            """
+            UPDATE custom_move_mappings
+            SET character = ?, command = ?, name = ?, note = ?, updated_at = ?
+            WHERE LOWER(character) = LOWER(?) AND move_id = ?
+            """,
+            (char_name, clean_command, clean_name, clean_note, updated_at, char_name, mid),
+        )
+    else:
+        conn.execute(
+            """
+            INSERT INTO custom_move_mappings (character, move_id, command, name, note, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(character, move_id) DO UPDATE SET
+                command = excluded.command,
+                name = excluded.name,
+                note = excluded.note,
+                updated_at = excluded.updated_at
+            """,
+            (char_name, mid, clean_command, clean_name, clean_note, updated_at),
+        )
     conn.commit()
     row = conn.execute(
         """
-        SELECT move_id, command, name, note, updated_at
+        SELECT character, move_id, command, name, note, updated_at
         FROM custom_move_mappings
-        WHERE move_id = ?
+        WHERE LOWER(character) = LOWER(?) AND move_id = ?
         """,
-        (mid,),
+        (char_name, mid),
     ).fetchone()
     return {
+        "character": str(row["character"]),
         "move_id": int(row["move_id"]),
         "command": str(row["command"]),
         "name": str(row["name"] or ""),
@@ -469,8 +586,12 @@ def upsert_custom_move_mapping(
     }
 
 
-def delete_custom_move_mapping(conn: sqlite3.Connection, move_id: int) -> bool:
-    """Delete a user-defined move_id mapping and return True if a row was removed."""
+def delete_custom_move_mapping(
+    conn: sqlite3.Connection,
+    move_id: int,
+    character: str = "Leo",
+) -> bool:
+    """Delete a character-scoped user-defined move_id mapping and return True if removed."""
     if isinstance(move_id, bool):
         return False
     try:
@@ -479,9 +600,10 @@ def delete_custom_move_mapping(conn: sqlite3.Connection, move_id: int) -> bool:
         return False
     if mid <= 0:
         return False
+    char_name = _normalize_character_name(character)
     cur = conn.execute(
-        "DELETE FROM custom_move_mappings WHERE move_id = ?",
-        (mid,),
+        "DELETE FROM custom_move_mappings WHERE LOWER(character) = LOWER(?) AND move_id = ?",
+        (char_name, mid),
     )
     conn.commit()
     return cur.rowcount > 0

@@ -65,6 +65,7 @@ from db.database import (
 )
 from parser.move_classifier import (
     DEFAULT_MOVES_PATH,
+    build_character_moves_map,
     build_moves_map,
     classify_move,
     load_moves,
@@ -614,11 +615,34 @@ class UIAppState:
             "moves": enriched,
         }
 
-    def _load_custom_move_mappings(self) -> dict[int, dict[str, Any]]:
+    def _load_custom_move_mappings(
+        self, character: str = "Leo"
+    ) -> dict[int, dict[str, Any]]:
         if self.db_path == ":memory:" or not Path(self.db_path).exists():
             return {}
         with closing(init_db(self.db_path)) as conn:
-            return get_custom_move_mappings(conn)
+            return get_custom_move_mappings(conn, character=character)
+
+    def _resolve_opponent_context(
+        self,
+        opponent_filter: str | None,
+        matches_meta: dict[str, str],
+    ) -> tuple[str | None, dict[int, dict[str, Any]], dict[int, dict[str, Any]]]:
+        raw_filter = str(opponent_filter or "").strip()
+        if raw_filter and raw_filter.lower() != "all":
+            resolved_opp: str | None = raw_filter
+        else:
+            counts: Counter[str] = Counter(
+                str(v).strip() for v in matches_meta.values() if str(v or "").strip()
+            )
+            resolved_opp = counts.most_common(1)[0][0] if counts else None
+
+        if not resolved_opp:
+            return None, {}, {}
+
+        opp_moves_map = build_character_moves_map(resolved_opp)
+        opp_custom = self._load_custom_move_mappings(character=resolved_opp)
+        return resolved_opp, opp_moves_map, opp_custom
 
     def _load_replay_dataset(
         self,
@@ -727,7 +751,10 @@ class UIAppState:
         is_demo, all_raw_frames, events, grouped_matches, matches_meta = (
             self._load_replay_dataset(demo=demo, moves_map=moves_map)
         )
-        custom_mappings = self._load_custom_move_mappings()
+        custom_mappings = self._load_custom_move_mappings(character="Leo")
+        resolved_opp, opp_moves_map, opp_custom_mappings = (
+            self._resolve_opponent_context(opponent_filter, matches_meta)
+        )
         move_usage = analyze_move_usage(
             all_raw_frames,
             events,
@@ -735,6 +762,9 @@ class UIAppState:
             custom_mappings=custom_mappings,
             opponent_filter=opponent_filter,
             matches_meta=matches_meta,
+            opponent_char=resolved_opp,
+            opponent_moves=opp_moves_map if opp_moves_map else None,
+            opponent_custom_mappings=opp_custom_mappings,
         )
 
         adv_ev_raw = calculate_advantage_ev(events, moves_map)
@@ -750,7 +780,30 @@ class UIAppState:
             )
         ]
 
-        punish_eval = evaluate_punish_opportunities(events, moves_map)
+        # Build merged opponent moves map (DB + custom) for missed punish attribution
+        combined_opp_map: dict[int, dict[str, Any]] = dict(opp_moves_map)
+        for mid, cm in opp_custom_mappings.items():
+            if mid not in combined_opp_map:
+                combined_opp_map[mid] = {
+                    "move_id": mid,
+                    "character": resolved_opp or "",
+                    "command": cm["command"],
+                    "name": cm.get("name") or "",
+                }
+
+        events_with_opp = [
+            {
+                **ev,
+                "p2_char": matches_meta.get(str(ev.get("match_id") or ""), resolved_opp or ""),
+            }
+            for ev in events
+        ]
+        punish_eval = evaluate_punish_opportunities(
+            events_with_opp,
+            moves_map,
+            opponent_moves_map=combined_opp_map if combined_opp_map else None,
+            opponent_char=resolved_opp,
+        )
         confirmed_misses = []
         for miss in punish_eval["confirmed_misses"]:
             uid = miss.get("p1_move_id")
@@ -759,12 +812,18 @@ class UIAppState:
                 if uid is not None and uid in moves_map
                 else "미입력 (가드/대기)"
             )
+            leo_recs = miss.get("recommended_leo_punish") or []
+            top_recs = (
+                leo_recs[:5]
+                if leo_recs and any("(" in str(r) for r in leo_recs)
+                else list(reversed(miss["recommended_moves"]))[:5]
+            )
             confirmed_misses.append(
                 {
                     **miss,
                     "guard_stance_label": "앉아(WS)" if miss.get("guard_stance") == "crouching" else "선자세",
                     "used_move_label": used_cmd,
-                    "top_recommendations": list(reversed(miss["recommended_moves"]))[:5],
+                    "top_recommendations": top_recs,
                 }
             )
 
@@ -866,7 +925,9 @@ class UIAppState:
                 "recommended_moves": recommended_counter_moves,
             },
             "move_usage": move_usage,
+            "opponent_usage": move_usage.get("opponent_usage"),
             "custom_mappings": list(custom_mappings.values()),
+            "opponent_custom_mappings": list(opp_custom_mappings.values()),
         }
 
     def build_replay_demo_response(
@@ -889,7 +950,10 @@ class UIAppState:
         is_demo, all_raw_frames, events, _grouped, matches_meta = (
             self._load_replay_dataset(demo=demo, moves_map=moves_map)
         )
-        custom_mappings = self._load_custom_move_mappings()
+        custom_mappings = self._load_custom_move_mappings(character="Leo")
+        resolved_opp, opp_moves_map, opp_custom_mappings = (
+            self._resolve_opponent_context(opponent_filter, matches_meta)
+        )
         move_usage = analyze_move_usage(
             all_raw_frames,
             events,
@@ -897,13 +961,18 @@ class UIAppState:
             custom_mappings=custom_mappings,
             opponent_filter=opponent_filter,
             matches_meta=matches_meta,
+            opponent_char=resolved_opp,
+            opponent_moves=opp_moves_map if opp_moves_map else None,
+            opponent_custom_mappings=opp_custom_mappings,
         )
         return {
             "ok": True,
             "is_demo": is_demo,
             "opponent_filter": move_usage["opponent_filter"],
             "move_usage": move_usage,
+            "opponent_usage": move_usage.get("opponent_usage"),
             "custom_mappings": list(custom_mappings.values()),
+            "opponent_custom_mappings": list(opp_custom_mappings.values()),
         }
 
     def save_custom_move_mapping(
@@ -913,6 +982,7 @@ class UIAppState:
         command: str = "",
         name: str = "",
         note: str = "",
+        character: str = "Leo",
     ) -> dict[str, Any]:
         if isinstance(move_id, bool):
             raise ValueError("'move_id' must be a positive integer.")
@@ -923,17 +993,21 @@ class UIAppState:
         if mid <= 0:
             raise ValueError(f"'move_id' must be > 0 (got {mid}).")
 
+        clean_char = str(character or "Leo").strip() or "Leo"
         clean_cmd = str(command or "").strip()
         clean_name = str(name or "").strip()
         clean_note = str(note or "").strip()
 
         with closing(init_db(self.db_path)) as conn:
             if not clean_cmd:
-                deleted = delete_custom_move_mapping(conn, mid)
-                all_maps = list(get_custom_move_mappings(conn).values())
+                deleted = delete_custom_move_mapping(conn, mid, character=clean_char)
+                all_maps = list(
+                    get_custom_move_mappings(conn, character=clean_char).values()
+                )
                 return {
                     "ok": True,
                     "deleted": deleted,
+                    "character": clean_char,
                     "move_id": mid,
                     "custom_mappings": all_maps,
                 }
@@ -943,11 +1017,15 @@ class UIAppState:
                 clean_cmd,
                 name=clean_name,
                 note=clean_note,
+                character=clean_char,
             )
-            all_maps = list(get_custom_move_mappings(conn).values())
+            all_maps = list(
+                get_custom_move_mappings(conn, character=clean_char).values()
+            )
             return {
                 "ok": True,
                 "deleted": False,
+                "character": clean_char,
                 "move_id": mid,
                 "mapping": saved,
                 "custom_mappings": all_maps,
@@ -1176,7 +1254,7 @@ class LocalUIRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
 
-            if path == "/api/replay":
+            if path in ("/api/replay", "/api/replay/analyze"):
                 demo_raw = ((query.get("demo") or ["0"])[0] or "").strip().lower()
                 demo_flag = demo_raw in ("1", "true", "yes")
                 opp = (query.get("opponent") or [None])[0]
@@ -1245,6 +1323,7 @@ class LocalUIRequestHandler(BaseHTTPRequestHandler):
                     command=str(payload.get("command") or ""),
                     name=str(payload.get("name") or ""),
                     note=str(payload.get("note") or ""),
+                    character=str(payload.get("character") or "Leo"),
                 )
                 self._send_json(HTTPStatus.OK, result)
                 return

@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS turn_events (
     frame_adv INTEGER,
     distance REAL,
     p1_move_id INTEGER,
+    p2_move_id INTEGER,
     p1_action_type TEXT CHECK (p1_action_type IN ('attack', 'sidestep', 'guard')),
     guard_stance TEXT DEFAULT 'standing' CHECK (guard_stance IN ('standing', 'crouching')),
     action_context TEXT DEFAULT 'neutral' CHECK (action_context IN ('neutral', 'string_extension', 'stance_followup')),
@@ -80,9 +81,15 @@ CREATE INDEX IF NOT EXISTS idx_evasion_notes_char
     ON move_evasion_notes(char_slug);
 
 CREATE TABLE IF NOT EXISTS custom_move_mappings (
-    move_id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    character TEXT NOT NULL DEFAULT 'Leo',
+    move_id INTEGER NOT NULL,
     command TEXT NOT NULL,
     name TEXT DEFAULT '',
     note TEXT DEFAULT '',
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    UNIQUE(character, move_id)
 );
+
+CREATE INDEX IF NOT EXISTS idx_custom_move_mappings_char
+    ON custom_move_mappings(character);

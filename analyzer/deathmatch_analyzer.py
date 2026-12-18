@@ -174,7 +174,11 @@ def recommend_counter_adjustment(
         }
 
     unique_moves = list(
-        {int(m.get("move_id", idx)): m for idx, m in enumerate(moves_map.values())}.values()
+        {
+            int(m.get("move_id", idx)): m
+            for idx, m in enumerate(moves_map.values())
+            if not m.get("is_shared_starter")
+        }.values()
     )
     practical = filter_practical_moves(unique_moves, max_difficulty=3)
     if not practical:
